@@ -1,0 +1,1582 @@
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { GameEngine } from './engine/core/GameEngine';
+import { loadAudioSettings } from './engine/systems/AudioSystem';
+import type { PlayerSaveData } from './engine/systems/SaveSystem';
+import {
+  checkServerHealth,
+  clearStoredAuthSession,
+  economyRefill,
+  economySellFish,
+  economySettleRescue,
+  economyUpgrade,
+  fetchCloudSave,
+  loadStoredAuthSession,
+  logoutAccount,
+  pushCloudSave,
+  resetCloudSave,
+  saveStoredAuthSession,
+  type AuthPayload,
+  type StoredAuthSession,
+} from './network/ApiClient';
+import { MultiplayerClient } from './network/MultiplayerClient';
+import { VoiceChatClient } from './network/VoiceChatClient';
+import type {
+  AudioSettings,
+  EngineMetrics,
+  EnvironmentState,
+  FishSpeciesId,
+  GraphicsQuality,
+  MultiplayerDiagnostics,
+  MultiplayerStatusTelemetry,
+  TouchControlMode,
+  TradeInviteEvent,
+  TradeOfferPayload,
+  TradeSessionState,
+  UpgradeCategoryId,
+  VhfChatMessage,
+  VoiceSpeakerInfo,
+  WeatherStateId,
+} from './types/environment';
+import { AuthModal } from './ui/AuthModal';
+import { DebugHUD } from './ui/DebugHUD';
+import { LeaderboardModal } from './ui/LeaderboardModal';
+import { MaritimeHUD } from './ui/MaritimeHUD';
+import { SettingsModal, type CloudSyncState } from './ui/SettingsModal';
+import { TradeModal } from './ui/TradeModal';
+import { VhfChat } from './ui/VhfChat';
+
+const TOUCH_MODE_STORAGE_KEY = 'ngudan_lachquen_touch_v1';
+
+function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  return coarse || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
+}
+
+function loadTouchControlMode(): TouchControlMode {
+  try {
+    const raw = localStorage.getItem(TOUCH_MODE_STORAGE_KEY);
+    if (raw === 'auto' || raw === 'on' || raw === 'off') return raw;
+  } catch {
+    // Ignore restricted storage
+  }
+  return 'auto';
+}
+
+const INITIAL_ENVIRONMENT: EnvironmentState = {
+  timeOfDay: 17.25, // 17:15 approaching sunset -> night fishing experience
+  timePaused: false,
+  waveIntensity: 1.0,
+  graphicsQuality: 'smooth', // 1.0x pixelRatio default for 55-60 FPS on iGPU
+};
+
+const INITIAL_METRICS: EngineMetrics = {
+  fps: 60,
+  frameTimeMs: 16.7,
+  timeOfDay: INITIAL_ENVIRONMENT.timeOfDay,
+  buoyancy: { heave: 0, pitchDeg: 0, rollDeg: 0 },
+  navigation: {
+    speedKnots: 0,
+    speedMs: 0,
+    headingDeg: 0,
+    throttle: 0,
+    rudder: 0,
+    cameraMode: 'chase',
+  },
+  fishingLight: {
+    isOn: false,
+    power: 0,
+    effectiveRadius: 45,
+  },
+  sonar: {
+    rangeMeters: 200,
+    schools: [],
+    buoys: [],
+    lightActive: false,
+    lightRadius: 45,
+    netPoints: [],
+    netClosed: false,
+    netCanClose: false,
+    lightBuoy: null,
+    portBlip: { relRight: 0, relForward: -118, distance: 118 },
+    remoteBoats: [],
+    nearestSchool: null,
+    engineWarning: false,
+  },
+  purseSeine: {
+    phase: 'IDLE',
+    deployedMeters: 0,
+    maxMeters: 240,
+    distanceToHeadBuoy: 0,
+    canClose: false,
+    lowNetWarning: false,
+    haulProgress: 0,
+    trappedKg: 0,
+    hold: {
+      usedKg: 0,
+      capacityKg: 2000,
+      bySpeciesKg: { ca_com: 0, ca_nuc: 0, ca_trich: 0, ca_ngu: 0 },
+    },
+    lastCatch: null,
+  },
+  port: {
+    portName: 'Cảng cá Lạch Quèn',
+    distanceMeters: 118,
+    bearingDeg: 180,
+    inDockingZone: false,
+    canDock: false,
+    isDocked: false,
+  },
+  economy: {
+    moneyVnd: 3_000_000,
+    fuelLiters: 300,
+    maxFuelLiters: 300,
+    fuelOut: false,
+    iceKg: 400,
+    maxIceKg: 400,
+    freshnessPct: 100,
+    freshnessPriceMultiplier: 1.05,
+    hullPct: 100,
+    hullDamagedSlowdown: false,
+    marketQuotes: {
+      ca_com: {
+        speciesId: 'ca_com',
+        basePriceVnd: 35_000,
+        currentPriceVnd: 35_000,
+        multiplier: 1,
+        trend: 'stable',
+      },
+      ca_nuc: {
+        speciesId: 'ca_nuc',
+        basePriceVnd: 55_000,
+        currentPriceVnd: 55_000,
+        multiplier: 1,
+        trend: 'stable',
+      },
+      ca_trich: {
+        speciesId: 'ca_trich',
+        basePriceVnd: 42_000,
+        currentPriceVnd: 42_000,
+        multiplier: 1,
+        trend: 'stable',
+      },
+      ca_ngu: {
+        speciesId: 'ca_ngu',
+        basePriceVnd: 115_000,
+        currentPriceVnd: 115_000,
+        multiplier: 1,
+        trend: 'stable',
+      },
+    },
+    fuelPricePerLiter: 22_000,
+    icePricePerKg: 2_500,
+    repairPricePerPct: 25_000,
+    rescueFeeVnd: 400_000,
+    lastAlert: null,
+  },
+  rescue: {
+    active: false,
+    mode: 'NONE',
+    phase: 'IDLE',
+    distanceMeters: 0,
+    actionProgress: 0,
+    towElapsedSeconds: 0,
+    canFastForward: false,
+    statusMessage: '',
+    refuelFeeVnd: 600_000,
+    towFeeVnd: 400_000,
+  },
+  weather: {
+    current: 'BREEZY',
+    target: 'BREEZY',
+    label: 'Gió vừa',
+    waveIntensity: 1.0,
+    overcast: 0.12,
+    rainDensity: 0,
+    stormWarningSeconds: 0,
+  },
+  upgrades: [],
+  stats: {
+    totalFishCaughtKg: 0,
+    totalMoneyEarnedVnd: 0,
+    totalHauls: 0,
+  },
+  saveStatus: {
+    saveSeq: 0,
+    savedAtIso: null,
+  },
+  nearbyTradeBoat: null,
+};
+
+export function App() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+
+  const [environment, setEnvironment] = useState<EnvironmentState>(INITIAL_ENVIRONMENT);
+  const [showBuoyancyDebug, setShowBuoyancyDebug] = useState<boolean>(false);
+  const [sonarVisible, setSonarVisible] = useState<boolean>(true);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [showFpsCounter, setShowFpsCounter] = useState<boolean>(true);
+  const [showKeyHints, setShowKeyHints] = useState<boolean>(true);
+  const [touchControlMode, setTouchControlMode] = useState<TouchControlMode>(() =>
+    loadTouchControlMode(),
+  );
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+    isTouch: detectTouchDevice(),
+  }));
+  // Mobile Welcome Splash unlocks AudioContext + triggers Android Fullscreen & Landscape lock
+  const [mobileSplashOpen, setMobileSplashOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return detectTouchDevice() || window.innerWidth <= 900;
+  });
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
+  const [metrics, setMetrics] = useState<EngineMetrics>(INITIAL_METRICS);
+
+  // Stage 5 (Step 6A): Cloud Auth & Throttled Cloud Save state
+  const [authSession, setAuthSession] = useState<StoredAuthSession | null>(() =>
+    loadStoredAuthSession(),
+  );
+  const authSessionRef = useRef<StoredAuthSession | null>(authSession);
+  authSessionRef.current = authSession;
+
+  const [serverOnline, setServerOnline] = useState<boolean>(false);
+  const [checkingServer, setCheckingServer] = useState<boolean>(true);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(() => !loadStoredAuthSession());
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>(() =>
+    loadStoredAuthSession() ? 'syncing' : 'offline',
+  );
+  const [multiplayer, setMultiplayer] = useState<MultiplayerStatusTelemetry>({
+    status: 'offline',
+    onlineCount: 0,
+    remoteCount: 0,
+  });
+  const [multiplayerDiag, setMultiplayerDiag] = useState<MultiplayerDiagnostics>({
+    wsState: 'CLOSED',
+    txCount: 0,
+    rxCount: 0,
+    remoteBoats: 0,
+    lastSeq: 0,
+  });
+  const [engineReady, setEngineReady] = useState<boolean>(false);
+
+  // Step 6D: WebRTC VHF Voice Chat & Alongside Sea Trading states
+  const [voiceTransmitting, setVoiceTransmitting] = useState<boolean>(false);
+  const [activeVoiceSpeakers, setActiveVoiceSpeakers] = useState<VoiceSpeakerInfo[]>([]);
+  const [incomingTradeInvite, setIncomingTradeInvite] = useState<TradeInviteEvent | null>(null);
+  const [pendingTradeInfo, setPendingTradeInfo] = useState<{
+    tradeId: string;
+    boatCode: string;
+  } | null>(null);
+  const [activeTradeSession, setActiveTradeSession] = useState<TradeSessionState | null>(null);
+  const [tradeErrorMsg, setTradeErrorMsg] = useState<string | null>(null);
+  const [tradeErrorToast, setTradeErrorToast] = useState<string | null>(null);
+  const tradeToastTimerRef = useRef<number | null>(null);
+
+  // Step 6C: VHF Channel 16 Community Text Chat & Redis Leaderboard
+  const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
+  const [chatOpen, setChatOpen] = useState<boolean>(false);
+  const chatOpenRef = useRef<boolean>(false);
+  chatOpenRef.current = chatOpen;
+  const [chatMessages, setChatMessages] = useState<VhfChatMessage[]>([]);
+  const [chatUnreadCount, setChatUnreadCount] = useState<number>(0);
+
+  // Refs synced every render so GameEngine keyboard callbacks always see fresh UI modal states
+  const blockingModalOpenRef = useRef<boolean>(false);
+  blockingModalOpenRef.current =
+    mobileSplashOpen ||
+    authModalOpen ||
+    settingsOpen ||
+    leaderboardOpen ||
+    Boolean(activeTradeSession) ||
+    metrics.port.isDocked;
+
+  const multiplayerClientRef = useRef<MultiplayerClient | null>(null);
+  const voiceChatRef = useRef<VoiceChatClient | null>(null);
+  const lastCloudPushAtRef = useRef<number>(0);
+  const pendingCloudSaveRef = useRef<PlayerSaveData | null>(null);
+  const cloudThrottleTimerRef = useRef<number | null>(null);
+
+  const refreshServerHealth = useCallback(async () => {
+    setCheckingServer(true);
+    const res = await checkServerHealth(2200);
+    setServerOnline(res.online);
+    setCheckingServer(false);
+    return res.online;
+  }, []);
+
+  const flushCloudSave = useCallback(async (saveData: PlayerSaveData) => {
+    const session = authSessionRef.current;
+    if (!session) return;
+
+    setCloudSyncState('syncing');
+    const res = await pushCloudSave(session.token, saveData);
+    if (res.ok) {
+      setServerOnline(true);
+      setCloudSyncState('synced');
+      return;
+    }
+
+    if (res.status === 401) {
+      clearStoredAuthSession();
+      authSessionRef.current = null;
+      setAuthSession(null);
+      setCloudSyncState('offline');
+      engineRef.current?.restoreOfflineSaveOrDefault();
+      engineRef.current?.notifySystemAlert(
+        'warning',
+        'Phiên đăng nhập Cloud đã hết hạn — đã chuyển về bản lưu Offline.',
+      );
+      return;
+    }
+
+    setCloudSyncState('error');
+    if (res.networkError) {
+      setServerOnline(false);
+    }
+  }, []);
+
+  const scheduleCloudSave = useCallback(
+    (saveData: PlayerSaveData, immediate = false) => {
+      if (!authSessionRef.current) return;
+      pendingCloudSaveRef.current = saveData;
+
+      const now = Date.now();
+      const elapsed = now - lastCloudPushAtRef.current;
+      const MIN_CLOUD_SYNC_INTERVAL_MS = 5000;
+
+      if (immediate || elapsed >= MIN_CLOUD_SYNC_INTERVAL_MS) {
+        if (cloudThrottleTimerRef.current !== null) {
+          window.clearTimeout(cloudThrottleTimerRef.current);
+          cloudThrottleTimerRef.current = null;
+        }
+        const toSend = pendingCloudSaveRef.current;
+        pendingCloudSaveRef.current = null;
+        lastCloudPushAtRef.current = now;
+        if (toSend) {
+          void flushCloudSave(toSend);
+        }
+        return;
+      }
+
+      if (cloudThrottleTimerRef.current === null) {
+        const waitMs = Math.max(250, MIN_CLOUD_SYNC_INTERVAL_MS - elapsed);
+        cloudThrottleTimerRef.current = window.setTimeout(() => {
+          cloudThrottleTimerRef.current = null;
+          const latest = pendingCloudSaveRef.current;
+          pendingCloudSaveRef.current = null;
+          if (latest && authSessionRef.current) {
+            lastCloudPushAtRef.current = Date.now();
+            void flushCloudSave(latest);
+          }
+        }, waitMs);
+      }
+    },
+    [flushCloudSave],
+  );
+
+  // Clean up cloud throttle & trade toast timers on unmount
+  useEffect(() => {
+    return () => {
+      if (cloudThrottleTimerRef.current !== null) {
+        window.clearTimeout(cloudThrottleTimerRef.current);
+        cloudThrottleTimerRef.current = null;
+      }
+      if (tradeToastTimerRef.current !== null) {
+        window.clearTimeout(tradeToastTimerRef.current);
+        tradeToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Track responsive viewport & touch capability cleanly
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        isTouch: detectTouchDevice(),
+      });
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
+
+  // Tier-2 CSS Auto-Landscape Fallback: if mobile/touch device is still in portrait, rotate #game-viewport 90° CW!
+  const isCssRotated =
+    (viewport.isTouch || viewport.width <= 900) && viewport.height > viewport.width;
+  const logicalWidth = isCssRotated ? viewport.height : viewport.width;
+  const logicalHeight = isCssRotated ? viewport.width : viewport.height;
+
+  const touchControlsActive =
+    touchControlMode === 'on' || (touchControlMode === 'auto' && viewport.isTouch);
+  const isCompactScreen = logicalWidth <= 900 || logicalHeight <= 500;
+
+  // Keep GameEngine camera aspect & 90° touch drag remapping synced whenever rotation toggles
+  useEffect(() => {
+    engineRef.current?.setCssRotated(isCssRotated);
+  }, [isCssRotated, viewport.width, viewport.height]);
+
+  // Sync chat open state directly to BoatController to lock ALL ship keys while VHF Chat is open
+  useEffect(() => {
+    engineRef.current?.setChatInputLocked(chatOpen);
+  }, [chatOpen]);
+
+  // Auto-close VHF chat if player docks at Port or opens Trade Modal
+  useEffect(() => {
+    if (metrics.port.isDocked || activeTradeSession) {
+      setChatOpen(false);
+    }
+  }, [metrics.port.isDocked, activeTradeSession]);
+
+  // Global Esc shortcut: closes open modals/chat first, otherwise toggles Player Settings Modal
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape' || e.repeat) return;
+      e.preventDefault();
+      if (chatOpen) {
+        setChatOpen(false);
+        return;
+      }
+      if (leaderboardOpen) {
+        setLeaderboardOpen(false);
+        return;
+      }
+      if (authModalOpen) {
+        setAuthModalOpen(false);
+        return;
+      }
+      setSettingsOpen((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authModalOpen, chatOpen, leaderboardOpen]);
+
+  const handleToggleSonar = useCallback(() => {
+    setSonarVisible((prev) => {
+      const next = !prev;
+      engineRef.current?.setSonarVisible(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    // Boot in isolated 'cloud' mode if a saved session exists so Offline localStorage never leaks into RAM
+    const stored = loadStoredAuthSession();
+    const engine = new GameEngine({
+      container,
+      initialEnvironment: INITIAL_ENVIRONMENT,
+      initialShowBuoyancyDebug: false,
+      isMobile: detectTouchDevice(),
+      initialStorageMode: stored ? 'cloud' : 'offline',
+      onMetrics: setMetrics,
+      onToggleSonar: handleToggleSonar,
+      onAudioSettingsChange: setAudioSettings,
+      onSaveData: (data, manual) => {
+        scheduleCloudSave(data, manual);
+      },
+      onLocalHornChange: (active) => {
+        multiplayerClientRef.current?.sendHorn(active);
+      },
+      onLocalImmediateSync: () => {
+        multiplayerClientRef.current?.pushLocalStateNow();
+      },
+      onVoicePttChange: (active) => {
+        voiceChatRef.current?.setPushToTalkPressed(active);
+      },
+      onTriggerTrade: () => {
+        const eng = engineRef.current;
+        const client = multiplayerClientRef.current;
+        const session = authSessionRef.current;
+        if (!eng || !client?.isConnected() || !session) return;
+        const candidate = eng.getNearbyTradeCandidate();
+        if (!candidate) return;
+        // Flush latest Cloud save right before opening trade so DB holds exact live fuel/ice/fish
+        void pushCloudSave(session.token, eng.getCurrentSaveSnapshot()).finally(() => {
+          client.sendTradeInvite(candidate.playerId);
+        });
+      },
+      onOpenChat: () => {
+        if (blockingModalOpenRef.current) return;
+        setChatOpen(true);
+        setChatUnreadCount(0);
+      },
+      onToggleLeaderboard: () => {
+        setLeaderboardOpen((prev) => !prev);
+      },
+      onOnlineRescueComplete: (mode, wasHullFailure) => {
+        const eng = engineRef.current;
+        const session = authSessionRef.current;
+        if (!eng || !session) return;
+        void (async () => {
+          await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+          const res = await economySettleRescue(session.token, mode, wasHullFailure);
+          if (res.ok && res.data.save) {
+            eng.applyInPlaceEconomySave(res.data.save);
+            setCloudSyncState('synced');
+          }
+        })();
+      },
+    });
+    engineRef.current = engine;
+    setEngineReady(true);
+    setAudioSettings(engine.getAudioSettings());
+
+    if (stored) {
+      engine.setBoatRegistrationNumber(stored.player.boatCode);
+    }
+
+    let cancelled = false;
+    void (async () => {
+      const online = await refreshServerHealth();
+      if (cancelled) return;
+
+      if (!stored) return;
+      if (!online) {
+        authSessionRef.current = null;
+        setAuthSession(null);
+        setCloudSyncState('offline');
+        engine.restoreOfflineSaveOrDefault();
+        engine.notifySystemAlert(
+          'info',
+          '⚪ Máy chủ Cloud đang tắt — tạm tải bản lưu Offline của máy.',
+        );
+        return;
+      }
+
+      const res = await fetchCloudSave(stored.token);
+      if (cancelled) return;
+
+      if (res.ok && res.data.save) {
+        const refreshedSession: StoredAuthSession = {
+          token: stored.token,
+          player: res.data.player,
+        };
+        saveStoredAuthSession(refreshedSession);
+        authSessionRef.current = refreshedSession;
+        setAuthSession(refreshedSession);
+        engine.applyCloudSaveData(res.data.save, res.data.player.boatCode);
+        setCloudSyncState('synced');
+        // Immediately push our loaded DB coordinates so peers see our exact position right after F5
+        multiplayerClientRef.current?.pushLocalStateNow();
+        engine.notifySystemAlert(
+          'success',
+          `☁️ Đã kết nối Thuyền trưởng ${res.data.player.displayName} (${res.data.player.boatCode})`,
+        );
+      } else if (!res.ok && res.status === 401) {
+        clearStoredAuthSession();
+        authSessionRef.current = null;
+        setAuthSession(null);
+        setCloudSyncState('offline');
+        engine.restoreOfflineSaveOrDefault();
+        setAuthModalOpen(true);
+      } else {
+        authSessionRef.current = null;
+        setAuthSession(null);
+        setCloudSyncState('offline');
+        engine.restoreOfflineSaveOrDefault();
+        engine.notifySystemAlert(
+          'warning',
+          '⚠ Không thể tải dữ liệu Cloud — tạm chuyển về bản lưu Offline.',
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      setEngineReady(false);
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [handleToggleSonar, refreshServerHealth, scheduleCloudSave]);
+
+  // Stage 5 (Step 6B.5 + 6D): Initialize WebSocket Multiplayer + WebRTC VHF Voice strictly AFTER GameEngine is mounted
+  useEffect(() => {
+    if (!engineReady) return;
+
+    const client = new MultiplayerClient({
+      getLocalState: () => engineRef.current?.getLocalMultiplayerState() ?? null,
+      onStatusChange: (status, onlineCount) => {
+        setMultiplayer((prev) => ({
+          status,
+          onlineCount,
+          remoteCount: status === 'connected' ? prev.remoteCount : 0,
+        }));
+        if (status === 'connected') {
+          setServerOnline(true);
+        } else {
+          voiceChatRef.current?.disconnectAllPeers();
+          setIncomingTradeInvite(null);
+          setPendingTradeInfo(null);
+          setActiveTradeSession(null);
+          engineRef.current?.setExternalControlsLocked(false);
+        }
+        engineRef.current?.setMultiplayerActive(status === 'connected');
+      },
+      onWorldSnapshot: (snapshot) => {
+        const myId = authSessionRef.current?.player.id ?? null;
+        const eng = engineRef.current;
+        eng?.applyMultiplayerSnapshot(snapshot, myId);
+        if (eng && voiceChatRef.current) {
+          const pos = eng.getBoatHorizontalPosition();
+          voiceChatRef.current.syncRemotePlayers(snapshot.players, pos.x, pos.z);
+        }
+        setMultiplayer((prev) => ({
+          status: prev.status === 'offline' ? 'connected' : prev.status,
+          onlineCount: snapshot.onlineCount,
+          remoteCount: snapshot.players.length,
+        }));
+      },
+      onPlayerJoin: (ev) => {
+        engineRef.current?.notifySystemAlert(
+          'info',
+          `⚓ Tàu ${ev.boatCode} (${ev.displayName}) vừa ra khơi!`,
+        );
+      },
+      onPlayerLeave: (ev) => {
+        engineRef.current?.removeRemotePlayer(ev.playerId);
+        voiceChatRef.current?.removePeer(ev.playerId);
+        engineRef.current?.notifySystemAlert('info', `⚓ Tàu ${ev.boatCode} đã rời ngư trường.`);
+      },
+      onPlayerHorn: (ev) => {
+        if (ev.active) {
+          engineRef.current?.playRemoteBoatHorn(ev.x, ev.z);
+        }
+      },
+      onVoiceSignal: (ev) => {
+        void voiceChatRef.current?.handleSignal(ev);
+      },
+      onVoiceSpeaking: (ev) => {
+        engineRef.current?.setRemotePlayerSpeaking(ev.playerId, ev.speaking);
+        voiceChatRef.current?.setPeerSpeaking(ev.playerId, ev.boatCode, ev.displayName, ev.speaking);
+      },
+      onTradeInvite: (ev) => {
+        setIncomingTradeInvite(ev);
+        engineRef.current?.notifySystemAlert(
+          'info',
+          `🤝 Tàu ${ev.boatCode} (${ev.displayName}) mời trao đổi áp mạn!`,
+        );
+      },
+      onTradeInviteSent: (ev) => {
+        setPendingTradeInfo({ tradeId: ev.tradeId, boatCode: ev.boatCode });
+        engineRef.current?.notifySystemAlert(
+          'info',
+          `⏳ Đã gửi lời mời trao đổi áp mạn tới tàu ${ev.boatCode}...`,
+        );
+      },
+      onTradeState: (state) => {
+        setIncomingTradeInvite(null);
+        setPendingTradeInfo(null);
+        setActiveTradeSession((prev) => {
+          // Only clear error banner when entering a brand-new trade session (NEVER wipe a freshly arrived TRADE_ERROR!)
+          if (!prev || prev.tradeId !== state.tradeId) {
+            setTradeErrorMsg(null);
+          }
+          return state;
+        });
+        engineRef.current?.setExternalControlsLocked(true);
+      },
+      onTradeCompleted: (ev) => {
+        setIncomingTradeInvite(null);
+        setPendingTradeInfo(null);
+        setActiveTradeSession(null);
+        setTradeErrorMsg(null);
+        setTradeErrorToast(null);
+        const eng = engineRef.current;
+        eng?.setExternalControlsLocked(false);
+        if (ev.save && eng) {
+          // Apply swapped balances & fish hold IN PLACE so vessel does NOT teleport away from partner!
+          eng.applyInPlaceEconomySave(ev.save, 'sell');
+          setCloudSyncState('synced');
+        }
+        eng?.notifySystemAlert(
+          'success',
+          `🤝 Trao đổi áp mạn với tàu ${ev.partnerBoatCode} thành công!`,
+        );
+      },
+      onTradeCancelled: (ev) => {
+        setIncomingTradeInvite(null);
+        setPendingTradeInfo(null);
+        setActiveTradeSession(null);
+        setTradeErrorMsg(null);
+        engineRef.current?.setExternalControlsLocked(false);
+        engineRef.current?.notifySystemAlert('info', `🤝 ${ev.reason}`);
+      },
+      onTradeError: (msg) => {
+        setTradeErrorMsg(msg);
+        setTradeErrorToast(msg);
+        if (tradeToastTimerRef.current !== null) {
+          window.clearTimeout(tradeToastTimerRef.current);
+        }
+        tradeToastTimerRef.current = window.setTimeout(() => {
+          tradeToastTimerRef.current = null;
+          setTradeErrorToast(null);
+        }, 5200);
+        engineRef.current?.notifySystemAlert('warning', `⚠️ ${msg}`);
+      },
+      onChatHistory: (messages) => {
+        setChatMessages(messages.slice(-40));
+      },
+      onChatMessage: (msg) => {
+        setChatMessages((prev) => [...prev.slice(-39), msg]);
+        if (!chatOpenRef.current) {
+          setChatUnreadCount((c) => Math.min(99, c + 1));
+        }
+        const myId = authSessionRef.current?.player.id ?? null;
+        if (msg.system || myId === null || msg.playerId !== myId) {
+          engineRef.current?.playVhfChatSquelch();
+        }
+      },
+      onSessionRejected: (code) => {
+        engineRef.current?.setMultiplayerActive(false);
+        voiceChatRef.current?.disconnectAllPeers();
+        if (code === 4002) {
+          engineRef.current?.notifySystemAlert(
+            'warning',
+            '⚠ Tài khoản đang mở ở tab/thiết bị khác — đã tạm ngắt Multiplayer.',
+          );
+        } else {
+          clearStoredAuthSession();
+          authSessionRef.current = null;
+          setAuthSession(null);
+          setCloudSyncState('offline');
+          engineRef.current?.restoreOfflineSaveOrDefault();
+          setAuthModalOpen(true);
+        }
+      },
+    });
+    multiplayerClientRef.current = client;
+
+    const voice = new VoiceChatClient({
+      getAudioTarget: () => engineRef.current?.getVoiceAudioTarget() ?? null,
+      sendSignal: (type, targetId, payload) => client.sendVoiceSignal(type, targetId, payload),
+      sendSpeaking: (speaking) => client.sendVoiceSpeaking(speaking),
+      onLocalSpeakingChange: (speaking) => {
+        setVoiceTransmitting(speaking);
+        engineRef.current?.setVoiceTransmitting(speaking);
+      },
+      onActiveSpeakersChange: (speakers) => {
+        setActiveVoiceSpeakers(speakers);
+      },
+      onWarning: (msg) => {
+        engineRef.current?.notifySystemAlert('warning', msg);
+      },
+    });
+    voiceChatRef.current = voice;
+
+    return () => {
+      voice.dispose();
+      voiceChatRef.current = null;
+      client.disconnect();
+      multiplayerClientRef.current = null;
+    };
+  }, [engineReady]);
+
+  useEffect(() => {
+    const client = multiplayerClientRef.current;
+    const voice = voiceChatRef.current;
+    if (!engineReady || !client) return;
+
+    const token = authSession?.token ?? null;
+    voice?.setLocalPlayerId(authSession?.player.id ?? null);
+    if (!token) {
+      client.disconnect();
+      engineRef.current?.setMultiplayerActive(false);
+      return;
+    }
+
+    client.connect(token);
+    return () => {
+      client.disconnect();
+      voice?.disconnectAllPeers();
+      engineRef.current?.setMultiplayerActive(false);
+    };
+  }, [engineReady, authSession?.token, authSession?.player.id]);
+
+  // Keep VoiceChatClient continuous-mic toggle synced with Settings
+  useEffect(() => {
+    voiceChatRef.current?.setContinuousMode(audioSettings.voiceContinuousMode);
+  }, [audioSettings.voiceContinuousMode]);
+
+  // DEV-only live WebSocket TX/RX/Seq diagnostics sampler (5 Hz, stripped in production)
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const timer = window.setInterval(() => {
+      const client = multiplayerClientRef.current;
+      if (!client) {
+        setMultiplayerDiag({
+          wsState: 'CLOSED',
+          txCount: 0,
+          rxCount: 0,
+          remoteBoats: 0,
+          lastSeq: 0,
+        });
+        return;
+      }
+      setMultiplayerDiag(client.getDiagnostics());
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleTimeOfDayChange = useCallback((hours: number) => {
+    setEnvironment((prev) => ({ ...prev, timeOfDay: hours }));
+    setMetrics((prev) => ({ ...prev, timeOfDay: hours }));
+    engineRef.current?.setTimeOfDay(hours);
+  }, []);
+
+  const handleTimePausedChange = useCallback((paused: boolean) => {
+    setEnvironment((prev) => ({ ...prev, timePaused: paused }));
+    engineRef.current?.setTimePaused(paused);
+  }, []);
+
+  const handleWaveIntensityChange = useCallback((intensity: number) => {
+    setEnvironment((prev) => ({ ...prev, waveIntensity: intensity }));
+    engineRef.current?.setWaveIntensity(intensity);
+  }, []);
+
+  const handleWeatherChange = useCallback((weather: WeatherStateId) => {
+    engineRef.current?.setWeather(weather);
+  }, []);
+
+  const handleTriggerLightning = useCallback(() => {
+    engineRef.current?.triggerDebugLightning();
+  }, []);
+
+  const handleToggleKeyHints = useCallback(() => {
+    setShowKeyHints((prev) => !prev);
+  }, []);
+
+  const handleGraphicsQualityChange = useCallback((graphicsQuality: GraphicsQuality) => {
+    setEnvironment((prev) => ({ ...prev, graphicsQuality }));
+    engineRef.current?.setGraphicsQuality(graphicsQuality);
+  }, []);
+
+  const handleShowBuoyancyDebugChange = useCallback((visible: boolean) => {
+    setShowBuoyancyDebug(visible);
+    engineRef.current?.setShowBuoyancyDebug(visible);
+  }, []);
+
+  const handleToggleCamera = useCallback(() => {
+    engineRef.current?.toggleCameraMode();
+  }, []);
+
+  const handleToggleFishingLights = useCallback(() => {
+    engineRef.current?.toggleFishingLights();
+  }, []);
+
+  const handlePurseSeineAction = useCallback(() => {
+    engineRef.current?.triggerPurseSeineAction();
+  }, []);
+
+  const handlePurseSeineCancel = useCallback(() => {
+    engineRef.current?.cancelPurseSeine();
+  }, []);
+
+  const handleToggleDock = useCallback(() => {
+    engineRef.current?.toggleDock();
+  }, []);
+
+  // Authoritative Server Economy handlers when Online (with transparent Offline fallback)
+  const handleSellSpecies = useCallback((speciesId: FishSpeciesId) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.sellFishSpecies(speciesId);
+      return;
+    }
+    void (async () => {
+      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const res = await economySellFish(session.token, speciesId);
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'sell');
+        eng.notifySystemAlert('success', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handleSellAllFish = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.sellAllFish();
+      return;
+    }
+    void (async () => {
+      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const res = await economySellFish(session.token);
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'sell');
+        eng.notifySystemAlert('success', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handleBuyFuel = useCallback((amount: number | 'full') => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.buyFuel(amount);
+      return;
+    }
+    void (async () => {
+      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const res = await economyRefill(
+        session.token,
+        amount === 'full' ? { type: 'fuel', fillAll: true } : { type: 'fuel', amount },
+      );
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'fuel');
+        eng.notifySystemAlert('info', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handleBuyIce = useCallback((amount: number | 'full') => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.buyIce(amount);
+      return;
+    }
+    void (async () => {
+      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const res = await economyRefill(
+        session.token,
+        amount === 'full' ? { type: 'ice', fillAll: true } : { type: 'ice', amount },
+      );
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'ice');
+        eng.notifySystemAlert('info', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handleRepairHull = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.repairHullFull();
+      return;
+    }
+    void (async () => {
+      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const res = await economyRefill(session.token, { type: 'hull', fillAll: true });
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'repair');
+        eng.notifySystemAlert('success', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handlePurchaseUpgrade = useCallback((id: UpgradeCategoryId) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.purchaseUpgrade(id);
+      return;
+    }
+    void (async () => {
+      const res = await economyUpgrade(session.token, id);
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'upgrade');
+        eng.notifySystemAlert('success', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handleSaveNow = useCallback(() => {
+    engineRef.current?.saveProgressNow(true);
+  }, []);
+
+  const handleResetProgress = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      engine.resetGameProgress();
+      return;
+    }
+    if (cloudThrottleTimerRef.current !== null) {
+      window.clearTimeout(cloudThrottleTimerRef.current);
+      cloudThrottleTimerRef.current = null;
+    }
+    pendingCloudSaveRef.current = null;
+    void (async () => {
+      const res = await resetCloudSave(session.token);
+      if (res.ok && res.data.save) {
+        engine.applyCloudSaveData(res.data.save, session.player.boatCode);
+        setCloudSyncState('synced');
+        engine.notifySystemAlert(
+          'info',
+          '☁️ Đã đặt lại tàu Cloud về Cấp 1 (3.000.000 đ) trên máy chủ.',
+        );
+      } else if (!res.ok) {
+        engine.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handleToggleChat = useCallback((open: boolean) => {
+    setChatOpen(open);
+    if (open) setChatUnreadCount(0);
+  }, []);
+
+  const handleSendChat = useCallback((text: string) => {
+    multiplayerClientRef.current?.sendChatMessage(text);
+  }, []);
+
+  const handleAuthSuccess = useCallback((payload: AuthPayload, isNewRegistration: boolean) => {
+    // Cancel any leftover throttle timer before switching active account
+    if (cloudThrottleTimerRef.current !== null) {
+      window.clearTimeout(cloudThrottleTimerRef.current);
+      cloudThrottleTimerRef.current = null;
+    }
+    pendingCloudSaveRef.current = null;
+
+    const nextSession: StoredAuthSession = {
+      token: payload.token,
+      player: payload.player,
+    };
+    saveStoredAuthSession(nextSession);
+    authSessionRef.current = nextSession;
+    setAuthSession(nextSession);
+    setServerOnline(true);
+    setAuthModalOpen(false);
+
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    // Strictly load 100% from Server-owned save — NEVER push Offline localStorage to Cloud
+    if (payload.save) {
+      engine.applyCloudSaveData(payload.save, payload.player.boatCode);
+      setCloudSyncState('synced');
+      engine.notifySystemAlert(
+        'success',
+        isNewRegistration
+          ? `🚢 Tạo tài khoản thành công! Tàu ${payload.player.boatCode} khởi đầu Cấp 1 (3.000.000 đ) trên Cloud.`
+          : `☁️ Chào mừng Thuyền trưởng ${payload.player.displayName} (${payload.player.boatCode}) — Đã tải dữ liệu Cloud!`,
+      );
+    } else {
+      // Defensive fallback if talking to an older server without seeded save
+      engine.setBoatRegistrationNumber(payload.player.boatCode);
+      setCloudSyncState('error');
+      engine.notifySystemAlert(
+        'warning',
+        '⚠ Máy chủ không trả về dữ liệu khởi tạo Cloud. Vui lòng khởi động lại Backend bản mới.',
+      );
+    }
+  }, []);
+
+  const handlePlayOffline = useCallback(() => {
+    setAuthModalOpen(false);
+    engineRef.current?.unlockAudio();
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    const current = authSessionRef.current;
+    if (current) {
+      void logoutAccount(current.token);
+    }
+    if (cloudThrottleTimerRef.current !== null) {
+      window.clearTimeout(cloudThrottleTimerRef.current);
+      cloudThrottleTimerRef.current = null;
+    }
+    pendingCloudSaveRef.current = null;
+    clearStoredAuthSession();
+    authSessionRef.current = null;
+    setAuthSession(null);
+    setCloudSyncState('offline');
+    // Immediately unload the Cloud vessel from RAM and restore untouched Offline save (or Lv1 default)
+    engineRef.current?.restoreOfflineSaveOrDefault();
+    engineRef.current?.notifySystemAlert(
+      'info',
+      'Đã đăng xuất — Đã quay về bản lưu Offline của máy.',
+    );
+  }, []);
+
+  const handleRequestSeaRefuel = useCallback(() => {
+    engineRef.current?.requestSeaRefuelRescue();
+  }, []);
+
+  const handleRequestTowToPort = useCallback(() => {
+    engineRef.current?.requestTowToPortRescue();
+  }, []);
+
+  const handleFastForwardTow = useCallback(() => {
+    engineRef.current?.fastForwardRescueTow();
+  }, []);
+
+  const handleAudioSettingsChange = useCallback((partial: Partial<AudioSettings>) => {
+    const next = engineRef.current?.updateAudioSettings(partial);
+    if (next) setAudioSettings(next);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    const next = engineRef.current?.toggleAudioMute();
+    if (next) setAudioSettings(next);
+  }, []);
+
+  const handleHornChange = useCallback((active: boolean) => {
+    engineRef.current?.setHornActive(active);
+  }, []);
+
+  const handleSetThrottleLevel = useCallback((notchIndex: number) => {
+    engineRef.current?.setThrottleLevel(notchIndex);
+  }, []);
+
+  const handleSetTouchRudder = useCallback((dir: -1 | 0 | 1) => {
+    engineRef.current?.setTouchRudder(dir);
+  }, []);
+
+  const handleVoicePttChange = useCallback((active: boolean) => {
+    engineRef.current?.unlockAudio();
+    voiceChatRef.current?.setPushToTalkPressed(active);
+  }, []);
+
+  const handleToggleVoiceSpeaker = useCallback(() => {
+    const next = engineRef.current?.updateAudioSettings({
+      voiceSpeakerMuted: !audioSettings.voiceSpeakerMuted,
+    });
+    if (next) setAudioSettings(next);
+  }, [audioSettings.voiceSpeakerMuted]);
+
+  const handleTriggerTrade = useCallback(() => {
+    const eng = engineRef.current;
+    const client = multiplayerClientRef.current;
+    const session = authSessionRef.current;
+    if (!eng || !client?.isConnected() || !session) return;
+    const candidate = eng.getNearbyTradeCandidate();
+    if (!candidate) return;
+    void pushCloudSave(session.token, eng.getCurrentSaveSnapshot()).finally(() => {
+      client.sendTradeInvite(candidate.playerId);
+    });
+  }, []);
+
+  const handleAcceptTradeInvite = useCallback((tradeId: string) => {
+    const eng = engineRef.current;
+    const client = multiplayerClientRef.current;
+    const session = authSessionRef.current;
+    if (!eng || !client?.isConnected() || !session) return;
+    setIncomingTradeInvite(null);
+    void pushCloudSave(session.token, eng.getCurrentSaveSnapshot()).finally(() => {
+      client.sendTradeAccept(tradeId);
+    });
+  }, []);
+
+  const handleDeclineTradeInvite = useCallback((tradeId: string) => {
+    setIncomingTradeInvite(null);
+    multiplayerClientRef.current?.sendTradeDecline(tradeId);
+  }, []);
+
+  const handleCancelTrade = useCallback(() => {
+    const tid = activeTradeSession?.tradeId ?? pendingTradeInfo?.tradeId ?? '';
+    multiplayerClientRef.current?.sendTradeCancel(tid);
+    setPendingTradeInfo(null);
+    setActiveTradeSession(null);
+    setTradeErrorMsg(null);
+    engineRef.current?.setExternalControlsLocked(false);
+  }, [activeTradeSession?.tradeId, pendingTradeInfo?.tradeId]);
+
+  const handleTradeUpdateOffer = useCallback((tradeId: string, offer: TradeOfferPayload) => {
+    setTradeErrorMsg(null);
+    multiplayerClientRef.current?.sendTradeUpdateOffer(tradeId, offer);
+  }, []);
+
+  const handleTradeSetConfirm = useCallback((tradeId: string, ready: boolean) => {
+    if (ready) {
+      setTradeErrorMsg(null);
+    }
+    multiplayerClientRef.current?.sendTradeConfirm(tradeId, ready);
+  }, []);
+
+  const handleTouchControlModeChange = useCallback((mode: TouchControlMode) => {
+    setTouchControlMode(mode);
+    try {
+      localStorage.setItem(TOUCH_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
+  const requestLandscapeAndFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // iOS Safari or restricted iframe — gracefully fall back to Tier-2 CSS rotation
+    }
+    try {
+      const orient = screen.orientation as ScreenOrientation & {
+        lock?: (orientation: string) => Promise<void>;
+      };
+      if (orient?.lock) {
+        await orient.lock('landscape');
+      }
+    } catch {
+      // Gracefully handled by CSS Auto-Landscape fallback
+    }
+  }, []);
+
+  const handleMobileStartSail = useCallback(() => {
+    setMobileSplashOpen(false);
+    engineRef.current?.unlockAudio();
+    void requestLandscapeAndFullscreen();
+  }, [requestLandscapeAndFullscreen]);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    engineRef.current?.unlockAudio();
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await requestLandscapeAndFullscreen();
+      }
+    } catch {
+      // Ignore unsupported browsers cleanly
+    }
+  }, [requestLandscapeAndFullscreen]);
+
+  const handleAddDebugMoney = useCallback(() => {
+    engineRef.current?.addDebugMoney();
+  }, []);
+
+  const handleDrainDebugFuel = useCallback(() => {
+    engineRef.current?.drainDebugFuel();
+  }, []);
+
+  const fpsColor =
+    metrics.fps >= 50
+      ? 'text-emerald-400'
+      : metrics.fps >= 30
+        ? 'text-amber-400'
+        : 'text-rose-400';
+
+  const viewportStyle: CSSProperties = isCssRotated
+    ? {
+        position: 'fixed',
+        top: '50%',
+        left: '50%',
+        width: '100dvh',
+        height: '100dvw',
+        transform: 'translate(-50%, -50%) rotate(90deg)',
+        transformOrigin: 'center center',
+        overflow: 'hidden',
+      }
+    : {
+        position: 'relative',
+        width: '100vw',
+        height: '100dvh',
+        overflow: 'hidden',
+      };
+
+  return (
+    <main
+      id="game-viewport"
+      style={viewportStyle}
+      className={`bg-slate-950 ${isCssRotated ? 'css-rotated-landscape' : ''}`}
+    >
+      <div ref={containerRef} className="h-full w-full" />
+
+      {/* Tier-1 Mobile Frosted Welcome Splash: unlocks AudioContext + triggers Android Fullscreen & Landscape */}
+      {mobileSplashOpen && (
+        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/50 p-4 text-center backdrop-blur-[3px]">
+          <div className="max-w-sm space-y-4 rounded-3xl border border-sky-400/35 bg-slate-950/82 px-7 py-6 shadow-2xl backdrop-blur-md">
+            <div className="space-y-1">
+              <div className="text-[11px] font-bold tracking-[0.22em] text-sky-300 uppercase">
+                Mô Phỏng Đánh Cá Lưới Vây 3D
+              </div>
+              <h1 className="text-2xl font-black tracking-tight text-white">
+                NGƯ DÂN LẠCH QUÈN 3D
+              </h1>
+            </div>
+            <button
+              type="button"
+              onClick={handleMobileStartSail}
+              className="w-full cursor-pointer rounded-2xl border-2 border-emerald-300/90 bg-gradient-to-r from-emerald-500 to-teal-500 px-6 py-3 text-sm font-black tracking-wide text-slate-950 shadow-xl shadow-emerald-900/50 transition hover:brightness-110 active:scale-95"
+            >
+              ⚓ RA KHƠI NGAY
+            </button>
+            <p className="text-[10px] text-slate-400">
+              Tự động bật âm thanh hàng hải &amp; tối ưu toàn màn hình ngang
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Always-available Official Player Settings + Quick Mute + Fullscreen + Compact FPS Pill */}
+      <div
+        style={{
+          top: 'calc(0.5rem + var(--safe-top))',
+          left: 'calc(0.5rem + var(--safe-left))',
+        }}
+        className="pointer-events-none fixed z-20 flex items-center gap-1 sm:gap-2"
+      >
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          className="pointer-events-auto cursor-pointer rounded-xl border border-white/15 bg-slate-950/72 px-2 py-1 text-xs font-semibold text-slate-100 shadow-lg backdrop-blur-md transition hover:border-sky-400/60 hover:bg-slate-900/90 sm:px-3 sm:py-1.5"
+        >
+          ⚙️{!isCompactScreen && ' Cài đặt'}
+          {!touchControlsActive && !isCompactScreen && (
+            <span className="ml-1 font-mono text-[10px] text-slate-400">[Esc]</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleMute}
+          title="Bật/Tắt âm thanh (Phím M)"
+          className={`pointer-events-auto cursor-pointer rounded-xl border px-2 py-1 text-xs font-semibold shadow-lg backdrop-blur-md transition sm:px-2.5 sm:py-1.5 ${
+            audioSettings.muted
+              ? 'border-rose-400/60 bg-rose-950/80 text-rose-200 hover:bg-rose-900/80'
+              : 'border-white/15 bg-slate-950/72 text-slate-100 hover:border-sky-400/60 hover:bg-slate-900/90'
+          }`}
+        >
+          {audioSettings.muted ? '🔇' : '🔊'}
+          {!touchControlsActive && !isCompactScreen && (
+            <span className="ml-1 font-mono text-[10px] text-slate-400">[M]</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleFullscreen}
+          title="Bật/Tắt Toàn màn hình"
+          className="pointer-events-auto cursor-pointer rounded-xl border border-white/15 bg-slate-950/72 px-2 py-1 text-xs font-semibold text-slate-100 shadow-lg backdrop-blur-md transition hover:border-sky-400/60 hover:bg-slate-900/90 sm:px-2.5 sm:py-1.5"
+        >
+          ⛶
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setLeaderboardOpen(true)}
+          title="Bảng Xếp Hạng Ngư Dân (Phím B)"
+          className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/35 bg-slate-950/72 px-2 py-1 text-xs font-semibold text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300/70 hover:bg-amber-950/60 sm:px-2.5 sm:py-1.5"
+        >
+          🏆{!isCompactScreen && ' Xếp hạng'}
+          {!touchControlsActive && !isCompactScreen && (
+            <span className="ml-1 font-mono text-[10px] text-slate-400">[B]</span>
+          )}
+        </button>
+
+        {showFpsCounter && (
+          <div className="rounded-xl border border-white/15 bg-slate-950/70 px-1.5 py-1 font-mono text-[11px] shadow-lg backdrop-blur-md sm:px-2.5 sm:py-1.5 sm:text-xs">
+            <span className={`font-bold tabular-nums ${fpsColor}`}>{metrics.fps}</span>
+            {!isCompactScreen && <span className="ml-1 text-[10px] text-slate-400">FPS</span>}
+          </div>
+        )}
+
+        {authSession && !isCompactScreen && (
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title={`Thuyền trưởng ${authSession.player.displayName} (@${authSession.player.username})`}
+            className="pointer-events-auto cursor-pointer rounded-xl border border-sky-400/35 bg-sky-950/65 px-2.5 py-1.5 text-[11px] font-semibold text-sky-100 shadow-lg backdrop-blur-md transition hover:border-sky-300/60 hover:bg-sky-900/75"
+          >
+            ☁️ <span className="font-mono font-bold text-sky-300">{authSession.player.boatCode}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Developer Debug Panel — strictly gated to DEV builds (stripped in Production build) */}
+      {import.meta.env.DEV && (
+        <DebugHUD
+          metrics={metrics}
+          environment={environment}
+          multiplayerDiag={multiplayerDiag}
+          showBuoyancyDebug={showBuoyancyDebug}
+          isCompactScreen={isCompactScreen}
+          onTimeOfDayChange={handleTimeOfDayChange}
+          onTimePausedChange={handleTimePausedChange}
+          onWaveIntensityChange={handleWaveIntensityChange}
+          onWeatherChange={handleWeatherChange}
+          onTriggerLightning={handleTriggerLightning}
+          onGraphicsQualityChange={handleGraphicsQualityChange}
+          onShowBuoyancyDebugChange={handleShowBuoyancyDebugChange}
+          onAddDebugMoney={handleAddDebugMoney}
+          onDrainDebugFuel={handleDrainDebugFuel}
+          onSaveNow={handleSaveNow}
+          onResetProgress={handleResetProgress}
+        />
+      )}
+
+      <MaritimeHUD
+        timeOfDay={metrics.timeOfDay}
+        navigation={metrics.navigation}
+        fishingLight={metrics.fishingLight}
+        sonar={metrics.sonar}
+        purseSeine={metrics.purseSeine}
+        port={metrics.port}
+        economy={metrics.economy}
+        rescue={metrics.rescue}
+        weather={metrics.weather}
+        upgrades={metrics.upgrades}
+        stats={metrics.stats}
+        saveStatus={metrics.saveStatus}
+        cloudSynced={Boolean(authSession) && cloudSyncState !== 'error'}
+        multiplayer={multiplayer}
+        voiceTransmitting={voiceTransmitting}
+        voiceSpeakerMuted={audioSettings.voiceSpeakerMuted}
+        voiceContinuousMode={audioSettings.voiceContinuousMode}
+        activeVoiceSpeakers={activeVoiceSpeakers}
+        nearbyTradeBoat={metrics.nearbyTradeBoat}
+        incomingTradeInvite={incomingTradeInvite}
+        pendingTradeTargetCode={pendingTradeInfo?.boatCode ?? null}
+        sonarVisible={sonarVisible}
+        showKeyHints={showKeyHints}
+        touchControlsActive={touchControlsActive}
+        isCompactScreen={isCompactScreen}
+        isCssRotated={isCssRotated}
+        onToggleKeyHints={handleToggleKeyHints}
+        onToggleCamera={handleToggleCamera}
+        onToggleFishingLights={handleToggleFishingLights}
+        onToggleSonar={handleToggleSonar}
+        onPurseSeineAction={handlePurseSeineAction}
+        onPurseSeineCancel={handlePurseSeineCancel}
+        onToggleDock={handleToggleDock}
+        onSellSpecies={handleSellSpecies}
+        onSellAllFish={handleSellAllFish}
+        onBuyFuel={handleBuyFuel}
+        onBuyIce={handleBuyIce}
+        onRepairHull={handleRepairHull}
+        onPurchaseUpgrade={handlePurchaseUpgrade}
+        onSaveNow={handleSaveNow}
+        onResetProgress={handleResetProgress}
+        onRequestSeaRefuel={handleRequestSeaRefuel}
+        onRequestTowToPort={handleRequestTowToPort}
+        onFastForwardTow={handleFastForwardTow}
+        onHornChange={handleHornChange}
+        onSetThrottleLevel={handleSetThrottleLevel}
+        onSetTouchRudder={handleSetTouchRudder}
+        onVoicePttChange={handleVoicePttChange}
+        onToggleVoiceSpeaker={handleToggleVoiceSpeaker}
+        onTriggerTrade={handleTriggerTrade}
+        onAcceptTradeInvite={handleAcceptTradeInvite}
+        onDeclineTradeInvite={handleDeclineTradeInvite}
+        onCancelPendingTrade={handleCancelTrade}
+      />
+
+      {/* VHF Channel 16 Community Text Chat (z-30/z-40 top-right below Sonar, both Online & Offline) */}
+      {!mobileSplashOpen && !metrics.port.isDocked && !activeTradeSession && (
+        <VhfChat
+          messages={chatMessages}
+          myPlayerId={authSession?.player.id ?? null}
+          isOnline={multiplayer.status === 'connected'}
+          isOpen={chatOpen}
+          unreadCount={chatUnreadCount}
+          sonarVisible={sonarVisible}
+          touchControlsActive={touchControlsActive}
+          isCompactScreen={isCompactScreen}
+          onToggleOpen={handleToggleChat}
+          onSendMessage={handleSendChat}
+          onOpenAuth={() => {
+            void refreshServerHealth();
+            setAuthModalOpen(true);
+          }}
+        />
+      )}
+
+      {leaderboardOpen && (
+        <LeaderboardModal
+          authToken={authSession?.token ?? null}
+          myPlayerId={authSession?.player.id ?? null}
+          onClose={() => setLeaderboardOpen(false)}
+        />
+      )}
+
+      {activeTradeSession && authSession && (
+        <TradeModal
+          session={activeTradeSession}
+          myPlayerId={authSession.player.id}
+          errorMessage={tradeErrorMsg}
+          onUpdateOffer={handleTradeUpdateOffer}
+          onSetConfirm={handleTradeSetConfirm}
+          onCancel={handleCancelTrade}
+        />
+      )}
+
+      {/* High-priority Trade Warning/Error Toast (z-[60] so it is ALWAYS visible above TradeModal) */}
+      {tradeErrorToast && (
+        <div className="pointer-events-none fixed top-4 left-1/2 z-[60] -translate-x-1/2 px-3">
+          <div className="max-w-lg rounded-xl border border-rose-400/80 bg-rose-950/95 px-4 py-2 text-center text-xs font-bold text-rose-100 shadow-2xl backdrop-blur-md">
+            ⚠️ {tradeErrorToast}
+          </div>
+        </div>
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          graphicsQuality={environment.graphicsQuality}
+          showFps={showFpsCounter}
+          showKeyHints={showKeyHints}
+          touchControlMode={touchControlMode}
+          audioSettings={audioSettings}
+          saveStatus={metrics.saveStatus}
+          authPlayer={authSession?.player ?? null}
+          serverOnline={serverOnline}
+          cloudSyncState={cloudSyncState}
+          onOpenAuthModal={() => {
+            void refreshServerHealth();
+            setAuthModalOpen(true);
+          }}
+          onLogout={handleLogout}
+          onGraphicsQualityChange={handleGraphicsQualityChange}
+          onShowFpsChange={setShowFpsCounter}
+          onShowKeyHintsChange={setShowKeyHints}
+          onTouchControlModeChange={handleTouchControlModeChange}
+          onAudioSettingsChange={handleAudioSettingsChange}
+          onSaveNow={handleSaveNow}
+          onResetProgress={handleResetProgress}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {!mobileSplashOpen && authModalOpen && (
+        <AuthModal
+          serverOnline={serverOnline}
+          checkingServer={checkingServer}
+          canClose={true}
+          onRefreshHealth={() => void refreshServerHealth()}
+          onAuthSuccess={handleAuthSuccess}
+          onPlayOffline={handlePlayOffline}
+          onClose={handlePlayOffline}
+        />
+      )}
+    </main>
+  );
+}
+
+export default App;

@@ -1,0 +1,468 @@
+import { useEffect, useRef } from 'react';
+import type { SonarSnapshot } from '../types/environment';
+
+interface SonarHUDProps {
+  sonar: SonarSnapshot;
+  visible: boolean;
+  compact?: boolean;
+  onToggleVisible: () => void;
+}
+
+const RADAR_SIZE = 176;
+const HALF = RADAR_SIZE / 2;
+const INNER_RADIUS = HALF - 8;
+
+function getEchoColor(densityScore: number, alpha: number): string {
+  if (densityScore >= 0.75) {
+    return `rgba(249, 115, 22, ${alpha})`; // Red-orange: dense & surfaced ready to net
+  }
+  if (densityScore >= 0.48) {
+    return `rgba(250, 204, 21, ${alpha})`; // Yellow: gathering / medium density
+  }
+  return `rgba(52, 211, 153, ${alpha})`; // Emerald green: deeper / sparser school
+}
+
+export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: SonarHUDProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sonarRef = useRef<SonarSnapshot>(sonar);
+  sonarRef.current = sonar;
+
+  // Lightweight ~18Hz canvas loop for smooth rotating radar sweep without React re-renders
+  useEffect(() => {
+    if (!visible) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    let lastDraw = 0;
+    const startTime = performance.now();
+
+    const draw = (now: number) => {
+      rafId = requestAnimationFrame(draw);
+      if (now - lastDraw < 55) return; // ~18 Hz
+      lastDraw = now;
+
+      const data = sonarRef.current;
+      const elapsedSec = (now - startTime) * 0.001;
+      const range = Math.max(data.rangeMeters, 50);
+      const scale = INNER_RADIUS / range;
+
+      ctx.clearRect(0, 0, RADAR_SIZE, RADAR_SIZE);
+
+      // 1. Circular marine phosphor dark background
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(HALF, HALF, INNER_RADIUS, 0, Math.PI * 2);
+      ctx.clip();
+
+      const bgGrad = ctx.createRadialGradient(HALF, HALF, 6, HALF, HALF, INNER_RADIUS);
+      bgGrad.addColorStop(0, '#06262b');
+      bgGrad.addColorStop(0.75, '#03171d');
+      bgGrad.addColorStop(1, '#020d14');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, RADAR_SIZE, RADAR_SIZE);
+
+      // 2. Crosshair axes & 3 range rings (50m, 100m, 200m)
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(HALF, HALF - INNER_RADIUS);
+      ctx.lineTo(HALF, HALF + INNER_RADIUS);
+      ctx.moveTo(HALF - INNER_RADIUS, HALF);
+      ctx.lineTo(HALF + INNER_RADIUS, HALF);
+      ctx.stroke();
+
+      const ringMeters = [
+        Math.round(range * 0.25),
+        Math.round(range * 0.5),
+        Math.round(range),
+      ];
+      ctx.font = '8px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = 'rgba(94, 234, 212, 0.55)';
+      ctx.textAlign = 'center';
+      for (let ri = 0; ri < ringMeters.length; ri++) {
+        const rm = ringMeters[ri];
+        const isOuter = ri === ringMeters.length - 1;
+        const rPx = rm * scale;
+        ctx.strokeStyle = isOuter ? 'rgba(45, 212, 191, 0.35)' : 'rgba(45, 212, 191, 0.2)';
+        ctx.beginPath();
+        ctx.arc(HALF, HALF, rPx, 0, Math.PI * 2);
+        ctx.stroke();
+        if (!isOuter) {
+          ctx.fillText(`${rm}m`, HALF + 12, HALF - rPx + 9);
+        }
+      }
+
+      // 3. Dashed Fishing Light effective zone ring when lights are ON
+      if (data.lightActive) {
+        const lightPx = Math.min(INNER_RADIUS, data.lightRadius * scale);
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(HALF, HALF, lightPx, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const lightFill = ctx.createRadialGradient(HALF, HALF, 2, HALF, HALF, lightPx);
+        lightFill.addColorStop(0, 'rgba(251, 191, 36, 0.14)');
+        lightFill.addColorStop(1, 'rgba(251, 191, 36, 0.0)');
+        ctx.fillStyle = lightFill;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 4. Rotating phosphor sweep wedge & leading beam
+      const sweepAngle = ((elapsedSec * 1.45) % (Math.PI * 2)) - Math.PI * 0.5;
+      const trailSpan = 0.65;
+      const steps = 10;
+      for (let s = 0; s < steps; s++) {
+        const a0 = sweepAngle - ((s + 1) / steps) * trailSpan;
+        const a1 = sweepAngle - (s / steps) * trailSpan;
+        const alpha = (1 - s / steps) * 0.16;
+        ctx.fillStyle = `rgba(45, 212, 191, ${alpha})`;
+        ctx.beginPath();
+        ctx.moveTo(HALF, HALF);
+        ctx.arc(HALF, HALF, INNER_RADIUS, a0, a1);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = 'rgba(94, 234, 212, 0.75)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(HALF, HALF);
+      ctx.lineTo(
+        HALF + Math.cos(sweepAngle) * INNER_RADIUS,
+        HALF + Math.sin(sweepAngle) * INNER_RADIUS,
+      );
+      ctx.stroke();
+
+      // 5. Fish school echo clouds (color-coded green -> yellow -> pulsing orange-red)
+      const pulse = 0.78 + 0.22 * Math.sin(elapsedSec * 7.5);
+      for (let i = 0; i < data.schools.length; i++) {
+        const sc = data.schools[i];
+        // Heading-Up coordinates: +relRight -> +X, +relForward -> -Y (top of radar)
+        const px = HALF + sc.relRight * scale;
+        const py = HALF - sc.relForward * scale;
+        const blobR = Math.max(5.5, sc.radius * scale * 1.25);
+
+        const isHot = sc.densityScore >= 0.75;
+        const intensityMod = isHot ? pulse : 1.0;
+
+        // Soft outer echo cloud
+        const grad = ctx.createRadialGradient(px, py, 1, px, py, blobR * 1.35);
+        grad.addColorStop(0, getEchoColor(sc.densityScore, 0.85 * intensityMod));
+        grad.addColorStop(0.55, getEchoColor(sc.densityScore, 0.42 * intensityMod));
+        grad.addColorStop(1, getEchoColor(sc.densityScore, 0.0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(px, py, blobR * 1.35, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp high-density core speck
+        ctx.fillStyle = isHot
+          ? `rgba(254, 215, 170, ${0.9 * intensityMod})`
+          : getEchoColor(sc.densityScore, 0.92);
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(2.2, blobR * 0.38), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 5b. Live Purse-Seine Net polyline & blinking head buoy (Step 3C)
+      if (data.netPoints.length >= 1) {
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i < data.netPoints.length; i++) {
+          const np = data.netPoints[i];
+          const nx = HALF + np.relRight * scale;
+          const ny = HALF - np.relForward * scale;
+          if (i === 0) ctx.moveTo(nx, ny);
+          else ctx.lineTo(nx, ny);
+        }
+
+        if (data.netClosed) {
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(251, 146, 60, 0.16)';
+          ctx.fill();
+        } else {
+          // Connect trailing end cleanly to boat center (0, 0)
+          ctx.lineTo(HALF, HALF);
+        }
+
+        ctx.strokeStyle = data.netCanClose ? '#4ade80' : '#fb923c';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        // Blinking head buoy dot at netPoints[0]
+        const head = data.netPoints[0];
+        const hx = HALF + head.relRight * scale;
+        const hy = HALF - head.relForward * scale;
+        const headBlink = Math.sin(elapsedSec * 9.0) > -0.15;
+
+        if (headBlink) {
+          ctx.fillStyle = 'rgba(255, 92, 32, 0.45)';
+          ctx.beginPath();
+          ctx.arc(hx, hy, 6.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = headBlink ? '#ff5722' : '#9a3412';
+        ctx.strokeStyle = '#fef3c7';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 5c. Floating Light Buoy (Phao Đèn Giữ Cá) glowing white/cyan beacon on Sonar
+      if (data.lightBuoy) {
+        const lbx = HALF + data.lightBuoy.relRight * scale;
+        const lby = HALF - data.lightBuoy.relForward * scale;
+        const lbPulse = 0.8 + 0.2 * Math.sin(elapsedSec * 6.5);
+
+        ctx.save();
+        const lbGrad = ctx.createRadialGradient(lbx, lby, 1, lbx, lby, 11 * lbPulse);
+        lbGrad.addColorStop(0, 'rgba(240, 255, 255, 0.95)');
+        lbGrad.addColorStop(0.45, 'rgba(45, 232, 212, 0.45)');
+        lbGrad.addColorStop(1, 'rgba(45, 232, 212, 0.0)');
+        ctx.fillStyle = lbGrad;
+        ctx.beginPath();
+        ctx.arc(lbx, lby, 11 * lbPulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp cyan-white star cross core
+        ctx.strokeStyle = '#a5f3fc';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(lbx - 4.5, lby);
+        ctx.lineTo(lbx + 4.5, lby);
+        ctx.moveTo(lbx, lby - 4.5);
+        ctx.lineTo(lbx, lby + 4.5);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(lbx, lby, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 6. Channel Buoy markers (small red/green diamonds)
+      for (let i = 0; i < data.buoys.length; i++) {
+        const b = data.buoys[i];
+        const bx = HALF + b.relRight * scale;
+        const by = HALF - b.relForward * scale;
+        ctx.fillStyle = b.isStarboardGreen ? '#4ade80' : '#f87171';
+        ctx.beginPath();
+        ctx.moveTo(bx, by - 3.2);
+        ctx.lineTo(bx + 2.8, by);
+        ctx.lineTo(bx, by + 3.2);
+        ctx.lineTo(bx - 2.8, by);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 6b. Online Multiplayer Remote Boats (bright cyan directional triangles rotated to heading)
+      for (let i = 0; i < data.remoteBoats.length; i++) {
+        const rb = data.remoteBoats[i];
+        const rx = HALF + rb.relRight * scale;
+        const ry = HALF - rb.relForward * scale;
+
+        ctx.save();
+        ctx.translate(rx, ry);
+
+        // Subtle warm glow halo around remote vessel if its fishing lamps are ON
+        if (rb.lightOn) {
+          const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 10);
+          glow.addColorStop(0, 'rgba(56, 189, 248, 0.55)');
+          glow.addColorStop(0.6, 'rgba(250, 204, 21, 0.25)');
+          glow.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(0, 0, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Heading-Up rotation: Three.js +yaw is CCW, Canvas +rot is CW -> rotate by -relYaw
+        ctx.rotate(-rb.relYaw);
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#f0f9ff';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(0, -6.2);
+        ctx.lineTo(4.2, 4.4);
+        ctx.lineTo(0, 2.2);
+        ctx.lineTo(-4.2, 4.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 6b. Port Marker (blue harbor square inside 200m, or rim-pinned directional arrow if > 200m)
+      if (data.portBlip) {
+        const pb = data.portBlip;
+        const px = HALF + pb.relRight * scale;
+        const py = HALF - pb.relForward * scale;
+        const distPx = Math.hypot(px - HALF, py - HALF);
+
+        ctx.save();
+        if (distPx <= INNER_RADIUS - 6) {
+          // Inside radar range: crisp sky-blue pier square + white center
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.3)';
+          ctx.beginPath();
+          ctx.arc(px, py, 8.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#38bdf8';
+          ctx.strokeStyle = '#f8fafc';
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(px - 4, py - 4, 8, 8);
+          ctx.strokeRect(px - 4, py - 4, 8, 8);
+        } else {
+          // Outside 200m: pin directional sky-blue arrow right on radar bezel rim pointing to Port
+          const angle = Math.atan2(py - HALF, px - HALF);
+          const rimR = INNER_RADIUS - 4;
+          const ax = HALF + Math.cos(angle) * rimR;
+          const ay = HALF + Math.sin(angle) * rimR;
+
+          ctx.translate(ax, ay);
+          ctx.rotate(angle);
+          ctx.fillStyle = '#38bdf8';
+          ctx.strokeStyle = '#020617';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(4.5, 0);
+          ctx.lineTo(-4.0, -4.0);
+          ctx.lineTo(-2.2, 0);
+          ctx.lineTo(-4.0, 4.0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 7. Heading-Up Boat Marker fixed at radar center pointing UP
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(HALF, HALF - 6.5);
+      ctx.lineTo(HALF + 4, HALF + 5);
+      ctx.lineTo(HALF, HALF + 3);
+      ctx.lineTo(HALF - 4, HALF + 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.restore();
+
+      // Outer bezel ring
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.4)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(HALF, HALF, INNER_RADIUS, 0, Math.PI * 2);
+      ctx.stroke();
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [visible]);
+
+  const nearest = sonar.nearestSchool;
+  const gatherPct = nearest ? Math.round(nearest.attractionLevel * 100) : 0;
+
+  return (
+    <div
+      style={{
+        top: 'calc(0.5rem + var(--safe-top))',
+        right: 'calc(0.5rem + var(--safe-right))',
+      }}
+      className="pointer-events-none fixed z-20 flex flex-col items-end gap-1 select-none sm:gap-1.5"
+    >
+      {/* Compact Header / Toggle Button */}
+      <div className="pointer-events-auto flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onToggleVisible}
+          className="cursor-pointer rounded-lg border border-white/15 bg-slate-950/75 px-2 py-1 text-[10px] font-medium text-teal-200 shadow-lg backdrop-blur-md transition hover:border-teal-400/50 hover:bg-slate-900/90 hover:text-white sm:px-2.5 sm:text-[11px]"
+        >
+          Sonar {visible ? '▲' : '▼'}{' '}
+          {!compact && <span className="font-mono text-[10px] text-slate-400">[R]</span>}
+        </button>
+      </div>
+
+      {visible && (
+        <div
+          className={`pointer-events-auto rounded-2xl border border-teal-400/25 bg-slate-950/78 text-slate-100 shadow-2xl backdrop-blur-md ${
+            compact ? 'w-[122px] p-1.5' : 'w-[196px] p-2.5'
+          }`}
+        >
+          {/* Circular Radar Display */}
+          <div className="flex justify-center">
+            <canvas
+              ref={canvasRef}
+              width={RADAR_SIZE}
+              height={RADAR_SIZE}
+              className={compact ? 'block h-[110px] w-[110px]' : 'block h-[176px] w-[176px]'}
+            />
+          </div>
+
+          {/* Compact Fishfinder Status Bar */}
+          <div className={`border-t border-white/10 ${compact ? 'mt-1 space-y-0.5 pt-1 text-[10px]' : 'mt-2 space-y-1 pt-1.5 text-[11px]'}`}>
+            {nearest ? (
+              <>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-semibold text-teal-200">
+                    {nearest.speciesName}
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] text-slate-300 tabular-nums">
+                    {Math.round(nearest.distance)}m{!compact ? ` · ${Math.abs(nearest.depth).toFixed(1)}m sâu` : ''}
+                  </span>
+                </div>
+
+                {sonar.engineWarning || nearest.spooked ? (
+                  <div className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-medium text-rose-300">
+                    Giảm ga! Cá đang hoảng
+                  </div>
+                ) : gatherPct > 0 ? (
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[9px]">
+                      <span className="truncate text-amber-300">
+                        {gatherPct >= 85 ? 'Cá nổi sát mặt!' : 'Đang gom đèn'}
+                      </span>
+                      <span className="font-mono font-bold text-amber-200 tabular-nums">
+                        {gatherPct}%
+                      </span>
+                    </div>
+                    <div className="h-1 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        style={{ width: `${gatherPct}%` }}
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-amber-400 to-orange-500 transition-[width] duration-150"
+                      />
+                    </div>
+                  </div>
+                ) : !compact ? (
+                  <div className="text-[10px] text-slate-400">
+                    {sonar.lightActive
+                      ? 'Lại gần (<85m) & chạy chậm để gom cá'
+                      : 'Bật đèn [L] ban đêm để dụ cá nổi'}
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <div className="py-0.5 text-center text-[10px] text-slate-400">
+                Không có cá (&lt;{Math.round(sonar.rangeMeters)}m)
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

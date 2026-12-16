@@ -1,0 +1,436 @@
+export interface GerstnerWaveConfig {
+  /** Normalized 2D horizontal propagation direction (x, z) */
+  directionX: number;
+  directionZ: number;
+  /** Wavelength in meters */
+  wavelength: number;
+  /** Steepness parameter (Q in [0, 1]), sum of steepnesses should remain <= ~0.85 to avoid loops */
+  steepness: number;
+  /** Base wave amplitude in meters at intensity = 1.0 */
+  amplitude: number;
+  /** Speed multiplier relative to deep-water dispersion sqrt(g * k) */
+  speedScale: number;
+}
+
+export interface WaveSample {
+  /** Surface elevation Y in meters */
+  height: number;
+  /** Horizontal Gerstner displacement X in meters */
+  displacementX: number;
+  /** Horizontal Gerstner displacement Z in meters */
+  displacementZ: number;
+  /** Unit surface normal vector */
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  /** Approximate crest foam/Jacobian intensity in [0, 1] */
+  crestFactor: number;
+}
+
+export type GraphicsQuality = 'smooth' | 'high';
+
+export interface EnvironmentState {
+  /** Time of day in hours [0, 24) */
+  timeOfDay: number;
+  /** Whether automatic day/night progression is paused */
+  timePaused: boolean;
+  /** Wave strength multiplier in [0.2, 2.0] */
+  waveIntensity: number;
+  /** Pixel ratio preset for iGPU tuning ('smooth' = 1.0, 'high' = 1.5) */
+  graphicsQuality: GraphicsQuality;
+}
+
+export interface BoatBuoyancyTelemetry {
+  /** Vertical heave elevation relative to mean sea level (meters) */
+  heave: number;
+  /** Bow pitch angle in degrees (+ = bow up, - = bow down) */
+  pitchDeg: number;
+  /** Roll angle in degrees (+ = starboard up / leaning port, - = port up / leaning starboard) */
+  rollDeg: number;
+}
+
+export type CameraMode = 'chase' | 'free';
+
+export interface FishingLightTelemetry {
+  /** Whether the high-pressure fishing lamps are commanded ON */
+  isOn: boolean;
+  /** Actual warmed-up illumination intensity in [0, 1] */
+  power: number;
+  /** Effective underwater fish-attraction radius in meters */
+  effectiveRadius: number;
+}
+
+export interface BoatNavigationTelemetry {
+  /** Forward speed in knots (1 m/s = 1.943844 knots; negative when astern) */
+  speedKnots: number;
+  /** Forward speed in m/s */
+  speedMs: number;
+  /** Compass heading in degrees [0, 360): 0 = North (-Z), 90 = East (+X), 180 = South (+Z), 270 = West (-X) */
+  headingDeg: number;
+  /** Marine throttle telegraph setting in [-0.4, 1.0] */
+  throttle: number;
+  /** Rudder deflection in [-1, 1] (-1 = port/left, +1 = starboard/right) */
+  rudder: number;
+  /** Active camera mode */
+  cameraMode: CameraMode;
+}
+
+export type FishSpeciesId = 'ca_com' | 'ca_nuc' | 'ca_trich' | 'ca_ngu';
+
+export type PurseSeinePhase = 'IDLE' | 'DEPLOYING' | 'CLOSING' | 'HAULING';
+
+export interface FishHoldState {
+  usedKg: number;
+  capacityKg: number;
+  bySpeciesKg: Record<FishSpeciesId, number>;
+}
+
+export interface CatchSummaryEvent {
+  id: number;
+  totalKg: number;
+  bySpeciesKg: Record<FishSpeciesId, number>;
+  wasEmpty: boolean;
+  holdFullClipped: boolean;
+}
+
+export interface PurseSeineTelemetry {
+  phase: PurseSeinePhase;
+  deployedMeters: number;
+  maxMeters: number;
+  distanceToHeadBuoy: number;
+  canClose: boolean;
+  lowNetWarning: boolean;
+  /** Haul / closing progress [0..1] */
+  haulProgress: number;
+  trappedKg: number;
+  hold: FishHoldState;
+  lastCatch: CatchSummaryEvent | null;
+}
+
+export interface SonarSchoolBlip {
+  id: string;
+  speciesId: FishSpeciesId;
+  speciesName: string;
+  /** Relative horizontal coordinates in Boat Heading-Up frame (+right, +forward) in meters */
+  relRight: number;
+  relForward: number;
+  distance: number;
+  radius: number;
+  depth: number;
+  count: number;
+  /** Gathering progress under boat night lights [0..1] */
+  attractionLevel: number;
+  /** Echo intensity [0..1] combining density & shallowness (green -> yellow -> red-orange) */
+  densityScore: number;
+  spooked: boolean;
+}
+
+export interface SonarBuoyBlip {
+  relRight: number;
+  relForward: number;
+  isStarboardGreen: boolean;
+}
+
+export interface SonarNetPoint {
+  relRight: number;
+  relForward: number;
+}
+
+export interface SonarPortBlip {
+  relRight: number;
+  relForward: number;
+  distance: number;
+}
+
+export interface SonarRemoteBoatBlip {
+  playerId: number;
+  boatCode: string;
+  relRight: number;
+  relForward: number;
+  /** Relative heading angle in radians (0 = pointing straight up on Heading-Up Sonar) */
+  relYaw: number;
+  lightOn: boolean;
+}
+
+export type MultiplayerConnectionStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting';
+
+export interface MultiplayerStatusTelemetry {
+  status: MultiplayerConnectionStatus;
+  onlineCount: number;
+  remoteCount: number;
+}
+
+export interface MultiplayerDiagnostics {
+  wsState: 'CLOSED' | 'CONNECTING' | 'OPEN' | 'RECONNECTING';
+  txCount: number;
+  rxCount: number;
+  remoteBoats: number;
+  lastSeq: number;
+}
+
+export interface PortTelemetry {
+  portName: string;
+  /** World distance from boat to docking zone center (meters) */
+  distanceMeters: number;
+  /** Compass bearing [0, 360) from boat to Port (0 = North -Z, 90 = East +X, 180 = South +Z) */
+  bearingDeg: number;
+  /** Whether the boat is inside the docking zone */
+  inDockingZone: boolean;
+  /** Whether speed < 2.5 knots inside the docking zone so [E] can dock */
+  canDock: boolean;
+  /** Whether the boat is currently docked and PortModal is open */
+  isDocked: boolean;
+}
+
+export interface SonarSnapshot {
+  rangeMeters: number;
+  schools: SonarSchoolBlip[];
+  buoys: SonarBuoyBlip[];
+  lightActive: boolean;
+  lightRadius: number;
+  /** Deployed purse-seine polyline in Heading-Up coordinates (index 0 = blinking head buoy) */
+  netPoints: SonarNetPoint[];
+  netClosed: boolean;
+  netCanClose: boolean;
+  /** Floating Light Buoy (Phao Đèn Giữ Cá) position in Heading-Up coordinates when active */
+  lightBuoy: SonarNetPoint | null;
+  /** Port docking anchor in Heading-Up coordinates (pinned to rim arrow if > 200m) */
+  portBlip: SonarPortBlip;
+  /** Nearby online player vessels rendered as bright cyan directional triangles on Sonar */
+  remoteBoats: SonarRemoteBoatBlip[];
+  nearestSchool: {
+    speciesName: string;
+    distance: number;
+    depth: number;
+    attractionLevel: number;
+    count: number;
+    spooked: boolean;
+  } | null;
+  engineWarning: boolean;
+}
+
+export type PriceTrend = 'high' | 'stable' | 'low';
+
+export interface SpeciesMarketQuote {
+  speciesId: FishSpeciesId;
+  basePriceVnd: number;
+  currentPriceVnd: number;
+  multiplier: number;
+  trend: PriceTrend;
+}
+
+export interface GameAlertEvent {
+  id: number;
+  severity: 'info' | 'warning' | 'danger' | 'success';
+  message: string;
+}
+
+export interface EconomyTelemetry {
+  moneyVnd: number;
+  fuelLiters: number;
+  maxFuelLiters: number;
+  fuelOut: boolean;
+  iceKg: number;
+  maxIceKg: number;
+  /** Fish hold freshness [0..100] (100 when hold empty or freshly caught) */
+  freshnessPct: number;
+  /** Sell price multiplier derived from freshness (0.45..1.05) */
+  freshnessPriceMultiplier: number;
+  /** Vessel hull integrity [0..100] */
+  hullPct: number;
+  /** True when hullPct < 35% (limits max speed to 75%) */
+  hullDamagedSlowdown: boolean;
+  marketQuotes: Record<FishSpeciesId, SpeciesMarketQuote>;
+  fuelPricePerLiter: number;
+  icePricePerKg: number;
+  repairPricePerPct: number;
+  rescueFeeVnd: number;
+  lastAlert: GameAlertEvent | null;
+}
+
+export type RescueMode = 'NONE' | 'REFUEL_AT_SEA' | 'TOW_TO_PORT';
+
+export type RescuePhase =
+  | 'IDLE'
+  | 'APPROACHING'
+  | 'REFUELING'
+  | 'HOOKING'
+  | 'TOWING'
+  | 'DEPARTING';
+
+export interface RescueTelemetry {
+  active: boolean;
+  mode: RescueMode;
+  phase: RescuePhase;
+  /** Distance from SAR-37 to player (APPROACHING) or player to Port (TOWING) in meters */
+  distanceMeters: number;
+  /** Progress [0..1] during REFUELING or HOOKING */
+  actionProgress: number;
+  /** Elapsed towing seconds (Fast-Forward button unlocks after 6s) */
+  towElapsedSeconds: number;
+  canFastForward: boolean;
+  statusMessage: string;
+  refuelFeeVnd: number;
+  towFeeVnd: number;
+}
+
+export type UpgradeCategoryId = 'engine' | 'lights' | 'net' | 'hold' | 'sonarFuel';
+export type UpgradeLevel = 1 | 2 | 3 | 4;
+
+export type UpgradeLevels = Record<UpgradeCategoryId, UpgradeLevel>;
+
+export interface UpgradeCardSnapshot {
+  id: UpgradeCategoryId;
+  name: string;
+  subtitle: string;
+  level: UpgradeLevel;
+  maxLevel: 4;
+  isMaxed: boolean;
+  nextCostVnd: number | null;
+  currentStatsText: string;
+  nextStatsText: string | null;
+}
+
+export interface PlayerCareerStats {
+  totalFishCaughtKg: number;
+  totalMoneyEarnedVnd: number;
+  totalHauls: number;
+}
+
+export interface SaveStatusTelemetry {
+  /** Monotonic counter incremented each time a save succeeds (triggers 2s "Đã lưu ✓" badge) */
+  saveSeq: number;
+  savedAtIso: string | null;
+}
+
+export type WeatherStateId = 'CALM' | 'BREEZY' | 'RAIN' | 'STORM';
+
+export type TouchControlMode = 'auto' | 'on' | 'off';
+
+export interface AudioSettings {
+  muted: boolean;
+  /** Master volume [0..1] */
+  masterVolume: number;
+  /** Diesel engine, winch, waves, wind & rain volume [0..1] */
+  engineAmbientVolume: number;
+  /** Horn, thunder, collisions, VHF, sonar & port UI SFX volume [0..1] */
+  sfxVolume: number;
+  /** VHF WebRTC Voice Chat speaker volume [0..1] */
+  voiceVolume: number;
+  /** Mute incoming VHF voice speaker independently */
+  voiceSpeakerMuted: boolean;
+  /** false = Push-to-Talk [V] (default); true = open mic continuous mode */
+  voiceContinuousMode: boolean;
+}
+
+export interface NearbyTradeCandidate {
+  playerId: number;
+  boatCode: string;
+  displayName: string;
+  distanceMeters: number;
+}
+
+export interface VoiceSpeakerInfo {
+  playerId: number;
+  boatCode: string;
+  displayName: string;
+}
+
+export interface TradeOfferPayload {
+  money: number;
+  fuel: number;
+  ice: number;
+  cargo: Record<FishSpeciesId, number>;
+}
+
+export interface TradeLimitsPayload {
+  money: number;
+  fuel: number;
+  maxFuel: number;
+  ice: number;
+  maxIce: number;
+  usedCargoKg: number;
+  maxCargoKg: number;
+  cargo: Record<FishSpeciesId, number>;
+}
+
+export interface TradeInviteEvent {
+  tradeId: string;
+  fromPlayerId: number;
+  boatCode: string;
+  displayName: string;
+}
+
+export interface TradeSessionState {
+  tradeId: string;
+  playerAId: number;
+  boatCodeA: string;
+  displayNameA: string;
+  playerBId: number;
+  boatCodeB: string;
+  displayNameB: string;
+  readyA: boolean;
+  readyB: boolean;
+  committing: boolean;
+  offerA: TradeOfferPayload;
+  offerB: TradeOfferPayload;
+  limitsA: TradeLimitsPayload;
+  limitsB: TradeLimitsPayload;
+}
+
+export interface VhfChatMessage {
+  id: string;
+  playerId: number;
+  displayName: string;
+  boatCode: string;
+  text: string;
+  timestamp: number;
+  system: boolean;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  playerId: number;
+  displayName: string;
+  boatCode: string;
+  money: number;
+  totalFishCaughtKg: number;
+}
+
+export interface LeaderboardResponse {
+  by: 'money' | 'catch';
+  top: LeaderboardEntry[];
+  me: LeaderboardEntry | null;
+}
+
+export interface WeatherTelemetry {
+  current: WeatherStateId;
+  target: WeatherStateId;
+  label: string;
+  waveIntensity: number;
+  overcast: number;
+  rainDensity: number;
+  /** Countdown seconds before an incoming STORM hits (0 when no storm forecast active) */
+  stormWarningSeconds: number;
+}
+
+export interface EngineMetrics {
+  fps: number;
+  frameTimeMs: number;
+  /** Live in-game clock hours [0, 24) */
+  timeOfDay: number;
+  buoyancy: BoatBuoyancyTelemetry;
+  navigation: BoatNavigationTelemetry;
+  fishingLight: FishingLightTelemetry;
+  sonar: SonarSnapshot;
+  purseSeine: PurseSeineTelemetry;
+  port: PortTelemetry;
+  economy: EconomyTelemetry;
+  rescue: RescueTelemetry;
+  weather: WeatherTelemetry;
+  upgrades: UpgradeCardSnapshot[];
+  stats: PlayerCareerStats;
+  saveStatus: SaveStatusTelemetry;
+  /** Nearest online vessel within 40m eligible for Alongside Trade ([K]) */
+  nearbyTradeBoat: NearbyTradeCandidate | null;
+}

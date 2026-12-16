@@ -1,0 +1,660 @@
+import { useEffect, useState } from 'react';
+import type {
+  EconomyTelemetry,
+  FishHoldState,
+  FishSpeciesId,
+  PlayerCareerStats,
+  PriceTrend,
+  UpgradeCardSnapshot,
+  UpgradeCategoryId,
+} from '../types/environment';
+
+interface PortOverlayProps {
+  portName: string;
+  hold: FishHoldState;
+  economy: EconomyTelemetry;
+  upgrades: UpgradeCardSnapshot[];
+  stats: PlayerCareerStats;
+  onUndock: () => void;
+  onSellSpecies: (speciesId: FishSpeciesId) => void;
+  onSellAllFish: () => void;
+  onBuyFuel: (amount: number | 'full') => void;
+  onBuyIce: (amount: number | 'full') => void;
+  onRepairHull: () => void;
+  onPurchaseUpgrade: (id: UpgradeCategoryId) => void;
+  onSaveNow: () => void;
+  onResetProgress: () => void;
+}
+
+type PortTab = 'market' | 'supplies' | 'upgrades';
+
+const SPECIES_LABELS: Record<FishSpeciesId, string> = {
+  ca_com: 'Cá cơm',
+  ca_nuc: 'Cá nục',
+  ca_trich: 'Cá trích',
+  ca_ngu: 'Cá ngừ con',
+};
+
+const SPECIES_ORDER: readonly FishSpeciesId[] = ['ca_com', 'ca_nuc', 'ca_trich', 'ca_ngu'];
+
+function formatVnd(amount: number): string {
+  return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
+}
+
+function getTrendBadge(trend: PriceTrend): { text: string; className: string } {
+  if (trend === 'high') {
+    return {
+      text: 'Giá cao ▲',
+      className: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300',
+    };
+  }
+  if (trend === 'low') {
+    return {
+      text: 'Giá thấp ▼',
+      className: 'border-rose-400/40 bg-rose-500/15 text-rose-300',
+    };
+  }
+  return {
+    text: 'Ổn định —',
+    className: 'border-slate-500/40 bg-slate-700/30 text-slate-300',
+  };
+}
+
+function getFreshnessStatus(freshnessPct: number): { label: string; className: string } {
+  if (freshnessPct >= 85) {
+    return {
+      label: freshnessPct >= 95 ? 'Tươi rói (+5%)' : 'Tươi tốt',
+      className: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300',
+    };
+  }
+  if (freshnessPct >= 60) {
+    return {
+      label: 'Khá',
+      className: 'border-amber-400/40 bg-amber-500/15 text-amber-300',
+    };
+  }
+  return {
+    label: 'Bắt đầu ươn',
+    className: 'border-rose-400/40 bg-rose-500/15 text-rose-300',
+  };
+}
+
+export function PortOverlay({
+  portName,
+  hold,
+  economy,
+  upgrades,
+  stats,
+  onUndock,
+  onSellSpecies,
+  onSellAllFish,
+  onBuyFuel,
+  onBuyIce,
+  onRepairHull,
+  onPurchaseUpgrade,
+  onSaveNow,
+  onResetProgress,
+}: PortOverlayProps) {
+  const [activeTab, setActiveTab] = useState<PortTab>('market');
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  useEffect(() => {
+    if (!confirmReset) return;
+    const timer = window.setTimeout(() => setConfirmReset(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmReset]);
+
+  const holdPct = Math.min(100, Math.round((hold.usedKg / hold.capacityKg) * 100));
+  const fuelPct = Math.min(100, Math.round((economy.fuelLiters / economy.maxFuelLiters) * 100));
+  const icePct = Math.min(100, Math.round((economy.iceKg / economy.maxIceKg) * 100));
+  const hullPctRounded = Math.round(economy.hullPct);
+  const freshnessRounded = Math.round(economy.freshnessPct);
+  const freshnessBadge = getFreshnessStatus(economy.freshnessPct);
+
+  // Market revenue calculation matching EconomyResourceSystem
+  const speciesRows = SPECIES_ORDER.map((sp) => {
+    const quote = economy.marketQuotes[sp];
+    const kg = hold.bySpeciesKg[sp];
+    const effectiveUnitPrice = Math.round(quote.currentPriceVnd * economy.freshnessPriceMultiplier);
+    const subtotal = Math.round(kg * effectiveUnitPrice);
+    return {
+      speciesId: sp,
+      label: SPECIES_LABELS[sp],
+      quote,
+      kg,
+      effectiveUnitPrice,
+      subtotal,
+    };
+  });
+  const totalSellAllVnd = speciesRows.reduce((acc, r) => acc + r.subtotal, 0);
+
+  // Resupply & Repair exact cost calculations
+  const missingFuel = Math.max(0, economy.maxFuelLiters - economy.fuelLiters);
+  const fuel50Liters = Math.min(50, missingFuel);
+  const fuel50Cost = Math.round(fuel50Liters * economy.fuelPricePerLiter);
+  const fuelFullCost = Math.round(missingFuel * economy.fuelPricePerLiter);
+
+  const missingIce = Math.max(0, economy.maxIceKg - economy.iceKg);
+  const ice100Kg = Math.min(100, missingIce);
+  const ice100Cost = Math.round(ice100Kg * economy.icePricePerKg);
+  const iceFullCost = Math.round(missingIce * economy.icePricePerKg);
+
+  const missingHullPct = Math.max(0, 100 - economy.hullPct);
+  const repairFullCost = Math.round(missingHullPct * economy.repairPricePerPct);
+
+  return (
+    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-2 backdrop-blur-sm sm:p-4">
+      <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-sky-400/30 bg-slate-950/94 text-slate-100 shadow-2xl">
+        {/* Header */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-sky-950/45 px-4 py-2.5 sm:px-5 sm:py-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold tracking-wider text-sky-300 uppercase">
+              <span>⚓ Đã cập bến an toàn</span>
+              <span className="text-white/25">·</span>
+              <span className="font-mono text-[10px] font-normal tracking-normal text-slate-300 normal-case tabular-nums">
+                {stats.totalHauls} mẻ · {stats.totalFishCaughtKg.toLocaleString('vi-VN')} kg cá ·
+                Doanh thu {formatVnd(stats.totalMoneyEarnedVnd)}
+              </span>
+            </div>
+            <h2 className="text-lg font-bold text-white">{portName}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onUndock}
+            className="shrink-0 cursor-pointer rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-400/60 hover:bg-sky-500/25 hover:text-white"
+          >
+            Rời cảng [E]
+          </button>
+        </div>
+
+        {/* Always-Visible Summary Strip: Money, Hold, Fuel, Ice, Hull (Responsive 2-col -> 5-col) */}
+        <div className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-white/10 bg-slate-900/80 px-4 py-2 text-[11px] sm:grid-cols-5 sm:gap-2 sm:px-5 sm:py-2.5">
+          <div className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 py-1.5">
+            <div className="text-[10px] text-amber-200/80">Tiền hiện có</div>
+            <div className="font-mono text-xs font-bold text-amber-300 tabular-nums">
+              {formatVnd(economy.moneyVnd)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
+            <div className="text-[10px] text-slate-400">Hầm cá</div>
+            <div className="font-mono text-xs font-bold text-teal-300 tabular-nums">
+              {hold.usedKg.toLocaleString('vi-VN')} / {hold.capacityKg.toLocaleString('vi-VN')} kg
+            </div>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
+            <div className="text-[10px] text-slate-400">Dầu Diesel</div>
+            <div
+              className={`font-mono text-xs font-bold tabular-nums ${
+                fuelPct < 20 ? 'text-rose-400' : fuelPct < 40 ? 'text-amber-300' : 'text-sky-300'
+              }`}
+            >
+              {Math.round(economy.fuelLiters)} / {economy.maxFuelLiters} L
+            </div>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
+            <div className="text-[10px] text-slate-400">Đá lạnh</div>
+            <div
+              className={`font-mono text-xs font-bold tabular-nums ${
+                icePct < 15 ? 'text-rose-400' : 'text-cyan-300'
+              }`}
+            >
+              {Math.round(economy.iceKg)} / {economy.maxIceKg} kg
+            </div>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
+            <div className="text-[10px] text-slate-400">Độ bền vỏ</div>
+            <div
+              className={`font-mono text-xs font-bold tabular-nums ${
+                hullPctRounded < 35
+                  ? 'text-rose-400'
+                  : hullPctRounded < 70
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
+              }`}
+            >
+              {hullPctRounded}%
+            </div>
+          </div>
+        </div>
+
+        {/* 3 Stage-3 Tabs */}
+        <div className="grid shrink-0 grid-cols-3 border-b border-white/10 bg-slate-900/60 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setActiveTab('market')}
+            className={`cursor-pointer border-b-2 py-2.5 transition ${
+              activeTab === 'market'
+                ? 'border-sky-400 bg-sky-500/10 text-sky-200'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Chợ bán cá
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('supplies')}
+            className={`cursor-pointer border-b-2 py-2.5 transition ${
+              activeTab === 'supplies'
+                ? 'border-amber-400 bg-amber-500/10 text-amber-200'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Tiếp tế &amp; Sửa tàu
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('upgrades')}
+            className={`cursor-pointer border-b-2 py-2.5 transition ${
+              activeTab === 'upgrades'
+                ? 'border-emerald-400 bg-emerald-500/10 text-emerald-200'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Xưởng nâng cấp
+          </button>
+        </div>
+
+        {/* Tab Content (smooth vertical scroll on small mobile viewports) */}
+        <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5">
+          {activeTab === 'market' && (
+            <div className="space-y-3.5">
+              {/* Freshness & Hold Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/70 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-300">Độ tươi hầm cá:</span>
+                  <span className="font-mono font-bold text-white tabular-nums">
+                    {hold.usedKg > 0 ? `${freshnessRounded}%` : '—'}
+                  </span>
+                  {hold.usedKg > 0 && (
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${freshnessBadge.className}`}
+                    >
+                      {freshnessBadge.label}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                  <span>Hệ số giá:</span>
+                  <span className="font-mono font-bold text-sky-300 tabular-nums">
+                    {Math.round(economy.freshnessPriceMultiplier * 100)}%
+                  </span>
+                  <span className="text-white/20">·</span>
+                  <span>Đầy hầm {holdPct}%</span>
+                </div>
+              </div>
+
+              {/* Market Table */}
+              <div className="overflow-hidden rounded-xl border border-white/10 bg-slate-900/60">
+                <div className="grid grid-cols-12 border-b border-white/10 bg-slate-900/90 px-3.5 py-2 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                  <div className="col-span-3">Loài cá</div>
+                  <div className="col-span-3">Giá chợ hôm nay</div>
+                  <div className="col-span-2 text-right">Trong hầm</div>
+                  <div className="col-span-2 text-right">Thành tiền</div>
+                  <div className="col-span-2 text-right">Bán lẻ</div>
+                </div>
+
+                <div className="divide-y divide-white/10">
+                  {speciesRows.map((row) => {
+                    const trend = getTrendBadge(row.quote.trend);
+                    const hasFish = row.kg > 0;
+                    return (
+                      <div
+                        key={row.speciesId}
+                        className="grid grid-cols-12 items-center px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="col-span-3">
+                          <div className="font-semibold text-white">{row.label}</div>
+                          <div className="font-mono text-[10px] text-slate-400 tabular-nums">
+                            Thực nhận: {formatVnd(row.effectiveUnitPrice)}/kg
+                          </div>
+                        </div>
+
+                        <div className="col-span-3 flex flex-col items-start gap-0.5">
+                          <span className="font-mono font-semibold text-sky-200 tabular-nums">
+                            {formatVnd(row.quote.currentPriceVnd)}/kg
+                          </span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${trend.className}`}
+                          >
+                            {trend.text}
+                          </span>
+                        </div>
+
+                        <div className="col-span-2 text-right font-mono font-semibold text-slate-100 tabular-nums">
+                          {row.kg.toLocaleString('vi-VN')} kg
+                        </div>
+
+                        <div className="col-span-2 text-right font-mono font-bold text-amber-300 tabular-nums">
+                          {hasFish ? formatVnd(row.subtotal) : '—'}
+                        </div>
+
+                        <div className="col-span-2 text-right">
+                          <button
+                            type="button"
+                            disabled={!hasFish}
+                            onClick={() => onSellSpecies(row.speciesId)}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
+                              hasFish
+                                ? 'cursor-pointer border-sky-400/50 bg-sky-500/20 text-sky-100 hover:bg-sky-500/40'
+                                : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                            }`}
+                          >
+                            Bán
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Sell All CTA */}
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] text-slate-400">
+                  Giá chợ biến động vào 06:00 mỗi sáng (hoặc mỗi 4 phút thực tế).
+                </span>
+                <button
+                  type="button"
+                  disabled={hold.usedKg <= 0}
+                  onClick={onSellAllFish}
+                  className={`rounded-xl border px-4 py-2 text-xs font-bold transition ${
+                    hold.usedKg > 0
+                      ? 'cursor-pointer border-emerald-300/80 bg-emerald-500/85 text-slate-950 shadow-lg shadow-emerald-500/25 hover:bg-emerald-400'
+                      : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                  }`}
+                >
+                  {hold.usedKg > 0
+                    ? `Bán toàn bộ hầm cá (+${formatVnd(totalSellAllVnd)})`
+                    : 'Hầm cá đang trống'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'supplies' && (
+            <div className="space-y-3">
+              {/* 1. Diesel Fuel Station */}
+              <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3.5">
+                <div className="mb-2 flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-sky-200">⛽ Trạm dầu Diesel</div>
+                    <div className="text-[11px] text-slate-400">
+                      Đơn giá:{' '}
+                      <span className="font-mono text-slate-200">
+                        {formatVnd(economy.fuelPricePerLiter)} / L
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right font-mono text-xs font-bold text-white tabular-nums">
+                    {Math.round(economy.fuelLiters)} / {economy.maxFuelLiters} L ({fuelPct}%)
+                  </div>
+                </div>
+                <div className="mb-3 h-2 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    style={{ width: `${fuelPct}%` }}
+                    className={`h-full rounded-full transition-[width] ${
+                      fuelPct < 15
+                        ? 'bg-rose-500'
+                        : fuelPct < 30
+                          ? 'bg-amber-400'
+                          : 'bg-sky-400'
+                    }`}
+                  />
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={missingFuel < 0.5 || economy.moneyVnd < fuel50Cost}
+                    onClick={() => onBuyFuel(50)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                      missingFuel >= 0.5 && economy.moneyVnd >= fuel50Cost
+                        ? 'cursor-pointer border-sky-400/50 bg-sky-500/20 text-sky-100 hover:bg-sky-500/35'
+                        : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                    }`}
+                  >
+                    +{Math.round(fuel50Liters)} L ({formatVnd(fuel50Cost)})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={missingFuel < 0.5 || economy.moneyVnd < fuelFullCost}
+                    onClick={() => onBuyFuel('full')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                      missingFuel >= 0.5 && economy.moneyVnd >= fuelFullCost
+                        ? 'cursor-pointer border-sky-300 bg-sky-500/80 text-slate-950 hover:bg-sky-400'
+                        : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                    }`}
+                  >
+                    {missingFuel < 0.5
+                      ? 'Đã đầy bình'
+                      : `Đổ đầy bình (${formatVnd(fuelFullCost)})`}
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Ice Cold Storage */}
+              <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3.5">
+                <div className="mb-2 flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-cyan-200">🧊 Kho đá lạnh bảo quản</div>
+                    <div className="text-[11px] text-slate-400">
+                      Đơn giá:{' '}
+                      <span className="font-mono text-slate-200">
+                        {formatVnd(economy.icePricePerKg)} / kg
+                      </span>{' '}
+                      · Giữ độ tươi cá đạt 90%–100%
+                    </div>
+                  </div>
+                  <div className="text-right font-mono text-xs font-bold text-white tabular-nums">
+                    {Math.round(economy.iceKg)} / {economy.maxIceKg} kg ({icePct}%)
+                  </div>
+                </div>
+                <div className="mb-3 h-2 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    style={{ width: `${icePct}%` }}
+                    className={`h-full rounded-full transition-[width] ${
+                      icePct < 15 ? 'bg-rose-400' : 'bg-cyan-400'
+                    }`}
+                  />
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={missingIce < 0.5 || economy.moneyVnd < ice100Cost}
+                    onClick={() => onBuyIce(100)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                      missingIce >= 0.5 && economy.moneyVnd >= ice100Cost
+                        ? 'cursor-pointer border-cyan-400/50 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/35'
+                        : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                    }`}
+                  >
+                    +{Math.round(ice100Kg)} kg ({formatVnd(ice100Cost)})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={missingIce < 0.5 || economy.moneyVnd < iceFullCost}
+                    onClick={() => onBuyIce('full')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                      missingIce >= 0.5 && economy.moneyVnd >= iceFullCost
+                        ? 'cursor-pointer border-cyan-300 bg-cyan-500/80 text-slate-950 hover:bg-cyan-400'
+                        : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                    }`}
+                  >
+                    {missingIce < 0.5
+                      ? 'Đã đầy hầm đá'
+                      : `Nạp đầy đá (${formatVnd(iceFullCost)})`}
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Hull Repair Workshop */}
+              <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3.5">
+                <div className="mb-2 flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-amber-200">🔧 Xưởng sửa chữa thân tàu</div>
+                    <div className="text-[11px] text-slate-400">
+                      Chi phí:{' '}
+                      <span className="font-mono text-slate-200">
+                        {formatVnd(economy.repairPricePerPct)} / 1% hư hại
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className={`text-right font-mono text-xs font-bold tabular-nums ${
+                      hullPctRounded < 35
+                        ? 'text-rose-400'
+                        : hullPctRounded < 75
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
+                    }`}
+                  >
+                    Độ bền: {hullPctRounded}%
+                  </div>
+                </div>
+                <div className="mb-3 h-2 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    style={{ width: `${hullPctRounded}%` }}
+                    className={`h-full rounded-full transition-[width] ${
+                      hullPctRounded < 35
+                        ? 'bg-rose-500'
+                        : hullPctRounded < 70
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                    }`}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={missingHullPct < 0.5 || economy.moneyVnd < repairFullCost}
+                    onClick={onRepairHull}
+                    className={`rounded-lg border px-3.5 py-1.5 text-xs font-bold transition ${
+                      missingHullPct >= 0.5 && economy.moneyVnd >= repairFullCost
+                        ? 'cursor-pointer border-amber-300 bg-amber-500/85 text-slate-950 hover:bg-amber-400'
+                        : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                    }`}
+                  >
+                    {missingHullPct < 0.5
+                      ? 'Thân tàu nguyên vẹn 100%'
+                      : `Sửa chữa toàn bộ về 100% (${formatVnd(repairFullCost)})`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'upgrades' && (
+            <div className="space-y-2.5">
+              {upgrades.map((u) => {
+                const canAfford =
+                  !u.isMaxed && u.nextCostVnd !== null && economy.moneyVnd >= u.nextCostVnd;
+
+                return (
+                  <div
+                    key={u.id}
+                    className="rounded-xl border border-white/10 bg-slate-900/75 p-3.5 transition hover:border-white/20"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="text-sm font-bold text-white">{u.name}</span>
+                          <span className="font-mono text-[11px] font-semibold text-emerald-300">
+                            Cấp {u.level} / {u.maxLevel}
+                          </span>
+                          {/* 4-segment visual level meter */}
+                          <div className="flex items-center gap-1">
+                            {[1, 2, 3, 4].map((seg) => (
+                              <span
+                                key={seg}
+                                className={`h-1.5 w-5 rounded-full ${
+                                  seg <= u.level ? 'bg-emerald-400' : 'bg-slate-700'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] text-slate-400">{u.subtitle}</div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/10 bg-slate-950/65 px-2.5 py-1.5 font-mono text-[11px] tabular-nums">
+                          <span className="text-sky-200">{u.currentStatsText}</span>
+                          {u.nextStatsText && (
+                            <>
+                              <span className="font-bold text-amber-300">→</span>
+                              <span className="font-semibold text-emerald-300">
+                                {u.nextStatsText}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center self-center">
+                        {u.isMaxed ? (
+                          <span className="rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-300">
+                            ✓ ĐÃ TỐI ĐA
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!canAfford}
+                            onClick={() => onPurchaseUpgrade(u.id)}
+                            className={`rounded-lg border px-3 py-1.5 text-xs font-bold tabular-nums transition ${
+                              canAfford
+                                ? 'cursor-pointer border-emerald-300/80 bg-emerald-500/85 text-slate-950 shadow-md shadow-emerald-500/20 hover:bg-emerald-400'
+                                : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                            }`}
+                          >
+                            Nâng cấp ({formatVnd(u.nextCostVnd ?? 0)})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Footer with Manual Save & 2-Step Safe Reset */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-900/70 px-4 py-2.5 sm:px-5 sm:py-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onSaveNow}
+              className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/30"
+            >
+              💾 Lưu ngay
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (confirmReset) {
+                  setConfirmReset(false);
+                  onResetProgress();
+                } else {
+                  setConfirmReset(true);
+                }
+              }}
+              className={`cursor-pointer rounded-lg border px-3 py-1.5 text-[11px] font-semibold transition ${
+                confirmReset
+                  ? 'border-rose-400 bg-rose-600/80 text-white hover:bg-rose-500'
+                  : 'border-white/15 bg-white/5 text-slate-400 hover:border-rose-400/50 hover:text-rose-200'
+              }`}
+            >
+              {confirmReset ? 'Xác nhận xóa dữ liệu?' : 'Chơi lại từ đầu'}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onUndock}
+            className="cursor-pointer rounded-lg border border-emerald-400/60 bg-emerald-500/25 px-4 py-1.5 text-xs font-bold text-emerald-100 transition hover:bg-emerald-500/40 hover:text-white"
+          >
+            [E] Rời cảng ra khơi
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

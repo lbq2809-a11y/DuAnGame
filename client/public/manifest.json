@@ -1,0 +1,10 @@
+{
+  "name": "Ngư Dân Lạch Quèn 3D",
+  "short_name": "Lạch Quèn 3D",
+  "description": "Mô phỏng đánh cá lưới vây 3D ngoài khơi Biển Đông Việt Nam",
+  "start_url": ".",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#020617",
+  "theme_color": "#020617"
+}
