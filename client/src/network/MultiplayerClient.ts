@@ -131,12 +131,28 @@ const BACKOFF_SCHEDULE_MS = [2000, 3500, 5000, 7500, 10000] as const;
 
 /**
  * Resolves WebSocket URL from ApiClient base URL:
- *   http://host:8080  -> ws://host:8080/ws/world?token=...
- *   https://host      -> wss://host/ws/world?token=...
+ *   http://localhost:8080 -> ws://localhost:8080/ws/world?token=...
+ *   https://host          -> wss://host/ws/world?token=...
+ * Automatically enforces `wss://` whenever the page itself is loaded over `https://`
+ * (preventing Mixed Content blocks on Vercel / Render Cloud deployments).
  */
 function buildWebSocketUrl(token: string): string {
-  const httpBase = getApiBaseUrl().replace(/\/+$/, '');
-  const wsBase = httpBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  const rawBase = getApiBaseUrl().trim().replace(/\/+$/, '');
+  const isHttpsPage =
+    typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const isLocalHost = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(rawBase);
+
+  let wsBase: string;
+  if (/^wss?:\/\//i.test(rawBase)) {
+    wsBase = isHttpsPage && !isLocalHost ? rawBase.replace(/^ws:\/\//i, 'wss://') : rawBase;
+  } else if (/^https:\/\//i.test(rawBase)) {
+    wsBase = rawBase.replace(/^https:\/\//i, 'wss://');
+  } else if (/^http:\/\//i.test(rawBase)) {
+    wsBase = rawBase.replace(/^http:\/\//i, isHttpsPage && !isLocalHost ? 'wss://' : 'ws://');
+  } else {
+    wsBase = `${isHttpsPage ? 'wss://' : 'ws://'}${rawBase}`;
+  }
+
   return `${wsBase}/ws/world?token=${encodeURIComponent(token)}`;
 }
 

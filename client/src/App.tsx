@@ -824,10 +824,22 @@ export function App() {
     };
   }, [engineReady, authSession?.token, authSession?.player.id]);
 
-  // Keep VoiceChatClient continuous-mic toggle synced with Settings
+  // Keep VoiceChatClient continuous-mic toggle & playback audio settings synced with Settings
   useEffect(() => {
     voiceChatRef.current?.setContinuousMode(audioSettings.voiceContinuousMode);
-  }, [audioSettings.voiceContinuousMode]);
+    voiceChatRef.current?.setPlaybackSettings({
+      muted: audioSettings.muted,
+      masterVolume: audioSettings.masterVolume,
+      voiceVolume: audioSettings.voiceVolume,
+      voiceSpeakerMuted: audioSettings.voiceSpeakerMuted,
+    });
+  }, [
+    audioSettings.voiceContinuousMode,
+    audioSettings.muted,
+    audioSettings.masterVolume,
+    audioSettings.voiceVolume,
+    audioSettings.voiceSpeakerMuted,
+  ]);
 
   // DEV-only live WebSocket TX/RX/Seq diagnostics sampler (5 Hz, stripped in production)
   useEffect(() => {

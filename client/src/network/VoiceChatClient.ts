@@ -4,6 +4,8 @@ import type { RemotePlayerState, VoiceSignalEvent } from './MultiplayerClient';
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
 /** Supports up to 10 captains total (local + 9 remote P2P audio peers) */
@@ -17,14 +19,20 @@ interface VoicePeerEntry {
   displayName: string;
   pc: RTCPeerConnection;
   makingOffer: boolean;
+  pendingRenegotiation: boolean;
   remoteDescSet: boolean;
   pendingIce: RTCIceCandidateInit[];
   remoteStream: MediaStream | null;
-  hiddenAudioEl: HTMLAudioElement | null;
-  sourceNode: MediaStreamAudioSourceNode | null;
-  gainNode: GainNode | null;
+  audioEl: HTMLAudioElement | null;
   distanceMeters: number;
   speaking: boolean;
+}
+
+export interface VoicePlaybackSettings {
+  muted: boolean;
+  masterVolume: number;
+  voiceVolume: number;
+  voiceSpeakerMuted: boolean;
 }
 
 export interface VoiceChatCallbacks {
@@ -41,29 +49,47 @@ export interface VoiceChatCallbacks {
 }
 
 /**
- * WebRTC P2P Maritime VHF Voice Chat Engine (Step 6D):
- * - Hardware echoCancellation + noiseSuppression + autoGainControl
- * - Lazy mic permission (requested ONLY when pressing [V] / VHF mic button)
- * - Receive-only listening works even without mic permission or on HTTP LAN
- * - Distance attenuation (100% <= 300m -> smooth ramp -> 25% > 1200m)
- * - Max 3 simultaneous audible speakers (closest 3 speaking vessels prioritized)
- * - Routed into AudioSystem's VHF bandpass (300..3200 Hz) + DynamicsCompressor -> MasterGain
+ * WebRTC P2P Maritime VHF Voice Chat Engine (iOS WebKit, Android & Desktop resilient):
+ * - Always establishes RTCPeerConnection with receive-only audio transceiver even if mic fails/ungranted
+ * - Mounts remote <audio playsinline autoplay> directly into document.body (hidden) with autoplay retry queue
+ *   so iOS Safari & iOS Chrome (WKWebView) reliably output remote voices without WebAudio silent-stream bugs
+ * - Hardware echoCancellation + noiseSuppression + autoGainControl when mic is enabled
+ * - Multi-STUN ICE servers (Google + Cloudflare) + ICE candidate queuing until remoteDescription is set
+ * - Distance attenuation (100% <= 300m -> 25% > 1200m) + max 3 simultaneous closest speakers
  */
 export class VoiceChatClient {
   private readonly callbacks: VoiceChatCallbacks;
   private readonly peers = new Map<number, VoicePeerEntry>();
+  private readonly pendingPlayEls = new Set<HTMLAudioElement>();
 
   private localPlayerId: number | null = null;
   private localStream: MediaStream | null = null;
   private localTrack: MediaStreamTrack | null = null;
   private micRequesting = false;
-  private micPermissionErrorNotified = false;
+  private lastMicWarningAtMs = 0;
   private localTransmitting = false;
   private continuousMode = false;
   private disposed = false;
 
+  private playbackSettings: VoicePlaybackSettings = {
+    muted: false,
+    masterVolume: 0.78,
+    voiceVolume: 0.9,
+    voiceSpeakerMuted: false,
+  };
+
   constructor(callbacks: VoiceChatCallbacks) {
     this.callbacks = callbacks;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('touchend', this.handleRetryQueuedPlayback, {
+        passive: true,
+        capture: true,
+      });
+      window.addEventListener('click', this.handleRetryQueuedPlayback, {
+        passive: true,
+        capture: true,
+      });
+    }
   }
 
   public setLocalPlayerId(playerId: number | null): void {
@@ -72,6 +98,11 @@ export class VoiceChatClient {
       this.disconnectAllPeers();
       this.setTransmittingState(false);
     }
+  }
+
+  public setPlaybackSettings(settings: VoicePlaybackSettings): void {
+    this.playbackSettings = { ...settings };
+    this.recomputeSpatialMixAndSpeakers();
   }
 
   public setContinuousMode(enabled: boolean): void {
@@ -91,7 +122,6 @@ export class VoiceChatClient {
   public setPushToTalkPressed(pressed: boolean): void {
     if (this.disposed || this.localPlayerId === null) return;
     if (this.continuousMode) {
-      // In continuous mode, tapping toggles open mic cleanly
       if (pressed) {
         if (this.localTransmitting) {
           this.setTransmittingState(false);
@@ -117,7 +147,6 @@ export class VoiceChatClient {
   ): void {
     if (this.disposed || this.localPlayerId === null) return;
 
-    // Sort by distance so if > 10 players ever join, the 9 nearest vessels keep P2P VHF voice
     const sorted = players
       .filter((p) => p.playerId !== this.localPlayerId)
       .map((p) => ({
@@ -141,9 +170,8 @@ export class VoiceChatClient {
       entry.displayName = p.displayName;
       entry.speaking = p.speaking;
 
-      // Lazy-attach audio graph once AudioContext is unlocked
-      if (entry.remoteStream && !entry.sourceNode) {
-        this.attachRemoteStreamToAudioBus(entry);
+      if (entry.remoteStream && !entry.audioEl) {
+        this.attachRemoteStreamToDomAudio(entry);
       }
     }
 
@@ -187,11 +215,19 @@ export class VoiceChatClient {
         const desc = event.payload as RTCSessionDescriptionInit;
         if (!desc || !desc.sdp) return;
 
-        // Glare resolution: polite peer has larger playerId
+        // Perfect Negotiation glare handling: polite peer has larger playerId
         const polite = this.localPlayerId > event.fromPlayerId;
         const offerCollision = entry.makingOffer || pc.signalingState !== 'stable';
         if (offerCollision && !polite) {
           return;
+        }
+
+        if (offerCollision && pc.signalingState === 'have-local-offer') {
+          try {
+            await pc.setLocalDescription({ type: 'rollback' });
+          } catch {
+            // Safari/older WebKit fallback: proceed directly to setRemoteDescription
+          }
         }
 
         await pc.setRemoteDescription(new RTCSessionDescription(desc));
@@ -214,7 +250,8 @@ export class VoiceChatClient {
       } else if (event.type === 'VOICE_ICE') {
         const candidate = event.payload as RTCIceCandidateInit;
         if (!candidate || !candidate.candidate) return;
-        if (entry.remoteDescSet) {
+        // Strictly queue ICE candidates until remoteDescription is set to prevent drops on slow networks
+        if (entry.remoteDescSet && pc.remoteDescription) {
           await pc.addIceCandidate(new RTCIceCandidate(candidate));
         } else {
           entry.pendingIce.push(candidate);
@@ -238,11 +275,16 @@ export class VoiceChatClient {
       this.teardownPeer(entry);
     }
     this.peers.clear();
+    this.pendingPlayEls.clear();
     this.callbacks.onActiveSpeakersChange?.([]);
   }
 
   public dispose(): void {
     this.disposed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('touchend', this.handleRetryQueuedPlayback, true);
+      window.removeEventListener('click', this.handleRetryQueuedPlayback, true);
+    }
     this.setTransmittingState(false);
     this.disconnectAllPeers();
     if (this.localStream) {
@@ -254,22 +296,52 @@ export class VoiceChatClient {
     }
   }
 
+  private readonly handleRetryQueuedPlayback = (): void => {
+    if (this.disposed || this.pendingPlayEls.size === 0) return;
+    for (const el of Array.from(this.pendingPlayEls)) {
+      if (!el.isConnected || !el.srcObject) {
+        this.pendingPlayEls.delete(el);
+        continue;
+      }
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        void p
+          .then(() => {
+            this.pendingPlayEls.delete(el);
+          })
+          .catch(() => {
+            // Keep queued for next user tap
+          });
+      } else {
+        this.pendingPlayEls.delete(el);
+      }
+    }
+  };
+
+  private emitMicWarning(message: string): void {
+    const now = Date.now();
+    if (now - this.lastMicWarningAtMs < 2500) return;
+    this.lastMicWarningAtMs = now;
+    this.callbacks.onWarning?.(message);
+  }
+
   private async ensureMicAndSetTransmit(wantTransmit: boolean): Promise<void> {
     if (this.disposed) return;
 
     if (!this.localTrack) {
       if (this.micRequesting) return;
+
+      // Case 1: Insecure HTTP context or restricted in-app browser (Zalo / Messenger / Facebook WebView)
       if (
+        typeof window === 'undefined' ||
+        !window.isSecureContext ||
         typeof navigator === 'undefined' ||
         !navigator.mediaDevices ||
         typeof navigator.mediaDevices.getUserMedia !== 'function'
       ) {
-        if (!this.micPermissionErrorNotified) {
-          this.micPermissionErrorNotified = true;
-          this.callbacks.onWarning?.(
-            'Cần kết nối HTTPS và cấp quyền Micro để dùng bộ đàm thoại (bạn vẫn nghe được loa tàu khác).',
-          );
-        }
+        this.emitMicWarning(
+          'Trình duyệt chặn Micro vì trang chưa chạy HTTPS hoặc đang mở trong app Zalo/Messenger. Hãy mở link https:// bằng Chrome/Safari.',
+        );
         return;
       }
 
@@ -288,24 +360,34 @@ export class VoiceChatClient {
           return;
         }
         const track = stream.getAudioTracks()[0] ?? null;
-        if (!track) return;
+        if (!track) {
+          this.emitMicWarning('Không tìm thấy thiết bị Micro khả dụng trên máy này.');
+          return;
+        }
 
         track.enabled = false;
         this.localStream = stream;
         this.localTrack = track;
-        this.micPermissionErrorNotified = false;
 
-        // Attach mic track to all existing peer connections & renegotiate
+        // Upgrade all existing receive-only peer connections to sendrecv & renegotiate
         for (const entry of this.peers.values()) {
-          this.attachLocalTrackAndNegotiate(entry);
+          void this.attachLocalTrackAndNegotiate(entry);
         }
-      } catch {
-        if (!this.micPermissionErrorNotified) {
-          this.micPermissionErrorNotified = true;
-          this.callbacks.onWarning?.(
-            'Cần kết nối HTTPS và cấp quyền Micro để dùng bộ đàm thoại (bạn vẫn nghe được loa tàu khác).',
+      } catch (err: unknown) {
+        const errObj = err as { name?: string; message?: string } | null;
+        const errName = errObj?.name || 'UnknownError';
+        const errMsg = errObj?.message || String(err ?? '');
+
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          this.emitMicWarning(
+            'Bạn chưa cấp quyền Micro cho trình duyệt (kiểm tra Cài đặt máy -> Chrome/Safari -> bật Micrô).',
+          );
+        } else {
+          this.emitMicWarning(
+            `Không thể bật Micro (${errName}${errMsg ? `: ${errMsg}` : ''}). Bạn vẫn nghe được loa tàu khác.`,
           );
         }
+        // Keep all RTCPeerConnections alive in recvonly mode so the player keeps hearing others!
         return;
       } finally {
         this.micRequesting = false;
@@ -336,18 +418,17 @@ export class VoiceChatClient {
       displayName,
       pc,
       makingOffer: false,
+      pendingRenegotiation: false,
       remoteDescSet: false,
       pendingIce: [],
       remoteStream: null,
-      hiddenAudioEl: null,
-      sourceNode: null,
-      gainNode: null,
+      audioEl: null,
       distanceMeters: 200,
       speaking: false,
     };
     this.peers.set(playerId, entry);
 
-    // Ensure receive-only audio works even before user grants local mic permission
+    // Always add audio transceiver so receive-only listening works even when local mic is unavailable/denied
     if (this.localTrack && this.localStream) {
       pc.addTrack(this.localTrack, this.localStream);
     } else {
@@ -361,10 +442,23 @@ export class VoiceChatClient {
 
     pc.ontrack = (ev) => {
       if (this.disposed) return;
-      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
+      const stream =
+        ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
       entry.remoteStream = stream;
-      this.attachRemoteStreamToAudioBus(entry);
+      this.attachRemoteStreamToDomAudio(entry);
+      ev.track.onunmute = () => {
+        if (!this.disposed && entry.audioEl) {
+          this.tryPlayAudioElement(entry.audioEl);
+        }
+      };
       this.recomputeSpatialMixAndSpeakers();
+    };
+
+    pc.onsignalingstatechange = () => {
+      if (!this.disposed && pc.signalingState === 'stable' && entry.pendingRenegotiation) {
+        entry.pendingRenegotiation = false;
+        void this.initiateOffer(entry);
+      }
     };
 
     pc.onconnectionstatechange = () => {
@@ -385,25 +479,41 @@ export class VoiceChatClient {
     return entry;
   }
 
-  private attachLocalTrackAndNegotiate(entry: VoicePeerEntry): void {
-    if (!this.localTrack || !this.localStream) return;
+  private async attachLocalTrackAndNegotiate(entry: VoicePeerEntry): Promise<void> {
+    if (this.disposed || !this.localTrack || !this.localStream) return;
     const pc = entry.pc;
-    const senders = pc.getSenders();
-    const audioSender = senders.find((s) => s.track?.kind === 'audio');
-    if (audioSender) {
-      void audioSender.replaceTrack(this.localTrack).catch(() => {});
-      return;
+
+    try {
+      const transceivers = pc.getTransceivers();
+      const audioTrans = transceivers.find(
+        (t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio',
+      );
+      if (audioTrans) {
+        audioTrans.direction = 'sendrecv';
+        await audioTrans.sender.replaceTrack(this.localTrack);
+        // Bind MediaStream to sender when supported so Safari populates event.streams[0] on remote side
+        const senderWithStreams = audioTrans.sender as RTCRtpSender & {
+          setStreams?: (...streams: MediaStream[]) => void;
+        };
+        if (typeof senderWithStreams.setStreams === 'function') {
+          senderWithStreams.setStreams(this.localStream);
+        }
+      } else {
+        pc.addTrack(this.localTrack, this.localStream);
+      }
+    } catch {
+      try {
+        pc.addTrack(this.localTrack, this.localStream);
+      } catch {
+        // Track already attached
+      }
     }
 
-    const transceivers = pc.getTransceivers();
-    const audioTrans = transceivers.find((t) => t.receiver.track?.kind === 'audio');
-    if (audioTrans) {
-      audioTrans.direction = 'sendrecv';
-      void audioTrans.sender.replaceTrack(this.localTrack).catch(() => {});
+    if (pc.signalingState === 'stable') {
+      await this.initiateOffer(entry);
     } else {
-      pc.addTrack(this.localTrack, this.localStream);
+      entry.pendingRenegotiation = true;
     }
-    void this.initiateOffer(entry);
   }
 
   private async initiateOffer(entry: VoicePeerEntry): Promise<void> {
@@ -412,20 +522,23 @@ export class VoiceChatClient {
     try {
       entry.makingOffer = true;
       const offer = await pc.createOffer({ offerToReceiveAudio: true });
-      if (pc.signalingState !== 'stable') return;
+      if (pc.signalingState !== 'stable') {
+        entry.pendingRenegotiation = true;
+        return;
+      }
       await pc.setLocalDescription(offer);
       if (pc.localDescription) {
         this.callbacks.sendSignal('VOICE_OFFER', entry.playerId, pc.localDescription.toJSON());
       }
     } catch {
-      // Ignore negotiation races
+      // Ignore negotiation races gracefully
     } finally {
       entry.makingOffer = false;
     }
   }
 
   private async flushPendingIce(entry: VoicePeerEntry): Promise<void> {
-    if (entry.pendingIce.length === 0) return;
+    if (entry.pendingIce.length === 0 || !entry.pc.remoteDescription) return;
     const list = entry.pendingIce.splice(0, entry.pendingIce.length);
     for (const c of list) {
       try {
@@ -436,31 +549,47 @@ export class VoiceChatClient {
     }
   }
 
-  private attachRemoteStreamToAudioBus(entry: VoicePeerEntry): void {
-    if (!entry.remoteStream || entry.sourceNode) return;
-    const target = this.callbacks.getAudioTarget();
-    if (!target) return;
+  /**
+   * Mounts a hidden <audio playsinline autoplay> directly into document.body for iOS WebKit compatibility.
+   * Queues playback for automatic retry on next touchend/click if Autoplay is initially blocked.
+   */
+  private attachRemoteStreamToDomAudio(entry: VoicePeerEntry): void {
+    if (!entry.remoteStream || typeof document === 'undefined') return;
 
+    let el = entry.audioEl;
+    if (!el) {
+      el = document.createElement('audio');
+      el.autoplay = true;
+      el.muted = false;
+      (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+      el.setAttribute('playsinline', 'true');
+      el.setAttribute('webkit-playsinline', 'true');
+      el.style.display = 'none';
+      document.body.appendChild(el);
+      entry.audioEl = el;
+    }
+
+    if (el.srcObject !== entry.remoteStream) {
+      el.srcObject = entry.remoteStream;
+    }
+    this.tryPlayAudioElement(el);
+  }
+
+  private tryPlayAudioElement(el: HTMLAudioElement): void {
     try {
-      // Chromium requires a muted HTMLAudioElement bound to the remote MediaStream so WebAudio receives frames
-      if (!entry.hiddenAudioEl) {
-        const el = document.createElement('audio');
-        el.srcObject = entry.remoteStream;
-        el.muted = true;
-        el.autoplay = true;
-        void el.play().catch(() => {});
-        entry.hiddenAudioEl = el;
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        void playPromise
+          .then(() => {
+            this.pendingPlayEls.delete(el);
+          })
+          .catch(() => {
+            // Blocked by iOS/browser Autoplay policy — retry automatically on next touchend/click
+            this.pendingPlayEls.add(el);
+          });
       }
-
-      const source = target.ctx.createMediaStreamSource(entry.remoteStream);
-      const gain = target.ctx.createGain();
-      gain.gain.value = 0;
-      source.connect(gain);
-      gain.connect(target.inputNode);
-      entry.sourceNode = source;
-      entry.gainNode = gain;
     } catch {
-      // AudioContext might still be locked until first pointerdown; will auto-attach on next sync
+      this.pendingPlayEls.add(el);
     }
   }
 
@@ -491,11 +620,16 @@ export class VoiceChatClient {
       });
     }
 
-    const target = this.callbacks.getAudioTarget();
-    const now = target?.ctx.currentTime ?? 0;
+    const globallyMuted = this.playbackSettings.muted || this.playbackSettings.voiceSpeakerMuted;
+    const baseVol = Math.max(
+      0,
+      Math.min(1, this.playbackSettings.masterVolume * this.playbackSettings.voiceVolume),
+    );
 
     for (const entry of this.peers.values()) {
-      if (!entry.gainNode) continue;
+      const el = entry.audioEl;
+      if (!el) continue;
+
       // 100% within 300m, smooth ramp to 25% at >= 1200m
       let distGain = 1.0;
       if (entry.distanceMeters > 300) {
@@ -503,33 +637,36 @@ export class VoiceChatClient {
         distGain = 1.0 - t * 0.75;
       }
 
-      // Mute 4th+ speaking captain cleanly to prevent 10-boat VHF noise chaos
-      const audible = !entry.speaking || allowedSpeakerIds.has(entry.playerId);
-      const finalGain = audible ? distGain : 0.0;
-      entry.gainNode.gain.setTargetAtTime(finalGain, now, 0.08);
+      const audible = !globallyMuted && (!entry.speaking || allowedSpeakerIds.has(entry.playerId));
+      el.muted = !audible;
+      try {
+        el.volume = audible ? Math.max(0, Math.min(1, baseVol * distGain)) : 0;
+      } catch {
+        // iOS Safari treats HTMLMediaElement.volume as read-only (1.0); el.muted still gates cleanly
+      }
     }
 
     this.callbacks.onActiveSpeakersChange?.(activeUiSpeakers);
   }
 
   private teardownPeer(entry: VoicePeerEntry): void {
-    try {
-      entry.sourceNode?.disconnect();
-    } catch {
-      // Ignore
-    }
-    try {
-      entry.gainNode?.disconnect();
-    } catch {
-      // Ignore
-    }
-    if (entry.hiddenAudioEl) {
-      entry.hiddenAudioEl.srcObject = null;
-      entry.hiddenAudioEl = null;
+    if (entry.audioEl) {
+      this.pendingPlayEls.delete(entry.audioEl);
+      try {
+        entry.audioEl.pause();
+        entry.audioEl.srcObject = null;
+        if (entry.audioEl.parentNode) {
+          entry.audioEl.parentNode.removeChild(entry.audioEl);
+        }
+      } catch {
+        // Ignore DOM cleanup errors
+      }
+      entry.audioEl = null;
     }
     try {
       entry.pc.onicecandidate = null;
       entry.pc.ontrack = null;
+      entry.pc.onsignalingstatechange = null;
       entry.pc.onconnectionstatechange = null;
       entry.pc.close();
     } catch {
