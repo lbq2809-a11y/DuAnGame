@@ -1,0 +1,520 @@
+package com.ngudan.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.ngudan.entity.PlayerEntity;
+import com.ngudan.entity.PlayerSaveEntity;
+import com.ngudan.ws.WorldRoomRegistry;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import jakarta.transaction.Transactional;
+import java.text.NumberFormat;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Server-Authoritative Anti-Cheat Economy Engine (Step 6C).
+ * Performs all currency, fish market sales, supply refills, vessel upgrades, and rescue fees
+ * directly inside PostgreSQL transactions using canonical tier prices matching Frontend 1:1.
+ */
+@ApplicationScoped
+public class EconomyService {
+
+    public static final String[] SPECIES_KEYS = { "ca_com", "ca_nuc", "ca_trich", "ca_ngu" };
+
+    private static final Map<String, Integer> BASE_PRICES = Map.of(
+            "ca_com", 35_000,
+            "ca_trich", 42_000,
+            "ca_nuc", 55_000,
+            "ca_ngu", 115_000
+    );
+
+    private static final Map<String, String> SPECIES_NAMES = Map.of(
+            "ca_com", "Cá cơm",
+            "ca_trich", "Cá trích",
+            "ca_nuc", "Cá nục",
+            "ca_ngu", "Cá ngừ con"
+    );
+
+    public static final int[] FISH_CAPACITY_BY_LEVEL = { 2000, 3500, 5500, 8000 };
+    public static final double[] ICE_CAPACITY_BY_LEVEL = { 400.0, 650.0, 950.0, 1300.0 };
+    public static final double[] FUEL_CAPACITY_BY_LEVEL = { 300.0, 450.0, 650.0, 900.0 };
+
+    // Upgrade costs matching client/src/engine/systems/UpgradeSystem.ts 1:1
+    private static final Map<String, long[]> UPGRADE_COSTS = Map.of(
+            "engine", new long[] { 0L, 4_500_000L, 12_500_000L, 28_000_000L },
+            "lights", new long[] { 0L, 4_000_000L, 11_500_000L, 26_000_000L },
+            "net", new long[] { 0L, 5_000_000L, 14_000_000L, 32_000_000L },
+            "hold", new long[] { 0L, 5_500_000L, 15_500_000L, 35_000_000L },
+            "sonarFuel", new long[] { 0L, 4_200_000L, 12_500_000L, 29_000_000L }
+    );
+
+    private static final Map<String, String> UPGRADE_LABELS = Map.of(
+            "engine", "Động cơ Diesel",
+            "lights", "Giàn đèn Cao áp",
+            "net", "Lưới Vây & Tời Kéo",
+            "hold", "Hầm Cá & Cách Nhiệt",
+            "sonarFuel", "Radar Sonar & Bình Dầu"
+    );
+
+    private static final long FUEL_PRICE_PER_LITER = 22_000L;
+    private static final long ICE_PRICE_PER_KG = 2_500L;
+    private static final long REPAIR_PRICE_PER_PCT = 25_000L;
+    private static final long SEA_REFUEL_FEE_VND = 600_000L;
+    private static final long TOW_RESCUE_FEE_VND = 400_000L;
+
+    @Inject
+    ObjectMapper objectMapper;
+
+    @Inject
+    SaveValidationService saveValidationService;
+
+    @Inject
+    LeaderboardService leaderboardService;
+
+    @Inject
+    WorldRoomRegistry worldRoomRegistry;
+
+    public record EconomyActionResult(
+            boolean ok,
+            String message,
+            long deltaVnd,
+            int soldKg,
+            JsonNode save
+    ) {}
+
+    /**
+     * Authoritative fish sale at Lạch Quèn Market.
+     * If `speciesId` is null/blank -> sells ALL fish in hold; otherwise sells that specific species.
+     */
+    @Transactional
+    public EconomyActionResult sellFish(Long playerId, String speciesId) {
+        PlayerEntity player = PlayerEntity.findById(playerId);
+        if (player == null) {
+            return new EconomyActionResult(false, "Không tìm thấy tài khoản thuyền trưởng.", 0, 0, null);
+        }
+        PlayerSaveEntity entity = ensureSave(player);
+        ObjectNode root = parseOrCreateRoot(entity);
+
+        int holdLevel = clampLevel(root.path("upgrades").path("hold").asInt(1));
+        int maxHoldKg = FISH_CAPACITY_BY_LEVEL[holdLevel - 1];
+
+        ObjectNode cargoNode = ensureObject(root, "cargo");
+        ObjectNode bySpecies = ensureObject(cargoNode, "bySpeciesKg");
+        double freshnessPct = clampDouble(cargoNode.path("freshnessPct").asDouble(100.0), 25.0, 100.0);
+        double freshnessMult = computeFreshnessMultiplier(freshnessPct);
+
+        // Enforce hold capacity clamp before valuing fish (anti-cheat)
+        clampCargoToCapacity(bySpecies, maxHoldKg);
+
+        boolean sellAll = (speciesId == null || speciesId.isBlank());
+        if (!sellAll && !BASE_PRICES.containsKey(speciesId)) {
+            return new EconomyActionResult(false, "Loài cá không hợp lệ.", 0, 0, null);
+        }
+
+        long totalRevenue = 0L;
+        int totalSoldKg = 0;
+        JsonNode marketNode = root.path("market");
+
+        for (String sp : SPECIES_KEYS) {
+            if (!sellAll && !sp.equals(speciesId)) continue;
+            int kg = Math.max(0, (int) Math.round(bySpecies.path(sp).asDouble(0.0)));
+            if (kg <= 0) continue;
+
+            int unitPrice = resolveSafeMarketPrice(marketNode, sp);
+            long revenue = Math.round(kg * unitPrice * freshnessMult);
+            totalRevenue += revenue;
+            totalSoldKg += kg;
+            bySpecies.put(sp, 0);
+        }
+
+        if (totalSoldKg <= 0) {
+            return new EconomyActionResult(false, "Hầm cá không có cá để bán.", 0, 0, root);
+        }
+
+        int remainingKg = sumCargo(bySpecies);
+        if (remainingKg <= 0) {
+            cargoNode.put("freshnessPct", 100);
+        }
+
+        long nextMoney = Math.max(0L, root.path("money").asLong(0L) + totalRevenue);
+        ObjectNode statsNode = ensureObject(root, "stats");
+        long nextEarned = Math.max(0L, statsNode.path("totalMoneyEarnedVnd").asLong(0L) + totalRevenue);
+        statsNode.put("totalMoneyEarnedVnd", nextEarned);
+
+        Instant now = Instant.now();
+        root.put("money", nextMoney);
+        root.put("savedAt", now.toString());
+
+        persistSaveAndLeaderboard(entity, root, now);
+
+        // Broadcast celebratory VHF Channel 16 system message on big catches >= 500 kg!
+        if (totalSoldKg >= 500) {
+            worldRoomRegistry.broadcastSystemChat(
+                    "🐟 Tàu " + player.boatCode + " (" + player.displayName + ") vừa bán mẻ cá lớn "
+                            + formatNumber(totalSoldKg) + " kg tại Cảng Lạch Quèn (+" + formatVnd(totalRevenue) + ")!"
+            );
+        }
+
+        String msg = sellAll
+                ? "💰 Đã bán toàn bộ " + formatNumber(totalSoldKg) + " kg cá thu về +" + formatVnd(totalRevenue) + "!"
+                : "💰 Đã bán " + formatNumber(totalSoldKg) + " kg " + SPECIES_NAMES.get(speciesId)
+                        + " thu về +" + formatVnd(totalRevenue) + "!";
+        return new EconomyActionResult(true, msg, totalRevenue, totalSoldKg, root);
+    }
+
+    /** Authoritative Port supply refill (Diesel Fuel, Cold Ice, or Hull Repair). */
+    @Transactional
+    public EconomyActionResult refillSupply(Long playerId, String type, Double requestedAmount, boolean fillAll) {
+        PlayerEntity player = PlayerEntity.findById(playerId);
+        if (player == null) {
+            return new EconomyActionResult(false, "Không tìm thấy tài khoản thuyền trưởng.", 0, 0, null);
+        }
+        PlayerSaveEntity entity = ensureSave(player);
+        ObjectNode root = parseOrCreateRoot(entity);
+
+        long money = Math.max(0L, root.path("money").asLong(0L));
+        int holdLv = clampLevel(root.path("upgrades").path("hold").asInt(1));
+        int sonarFuelLv = clampLevel(root.path("upgrades").path("sonarFuel").asInt(1));
+        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+        double maxIce = ICE_CAPACITY_BY_LEVEL[holdLv - 1];
+
+        String normalizedType = type != null ? type.trim().toLowerCase(Locale.ROOT) : "";
+        long costVnd;
+        String message;
+
+        switch (normalizedType) {
+            case "fuel" -> {
+                double current = clampDouble(root.path("fuel").asDouble(0.0), 0.0, maxFuel);
+                double missing = Math.max(0.0, maxFuel - current);
+                if (missing < 0.5) {
+                    return new EconomyActionResult(false, "Bình dầu Diesel đã đầy.", 0, 0, root);
+                }
+                double want = fillAll ? missing : Math.min(missing, Math.max(0.0, requestedAmount != null ? requestedAmount : 50.0));
+                int liters = Math.max(1, (int) Math.ceil(want));
+                double actualAdd = Math.min(missing, liters);
+                costVnd = Math.round(actualAdd * FUEL_PRICE_PER_LITER);
+                if (money < costVnd) {
+                    return new EconomyActionResult(false, "Không đủ tiền đổ dầu (" + formatVnd(costVnd) + ").", 0, 0, root);
+                }
+                root.put("fuel", Math.round(Math.min(maxFuel, current + actualAdd) * 10.0) / 10.0);
+                message = "⛽ Đã tiếp +" + Math.round(actualAdd) + " L dầu Diesel (-" + formatVnd(costVnd) + ").";
+            }
+            case "ice" -> {
+                double current = clampDouble(root.path("ice").asDouble(0.0), 0.0, maxIce);
+                double missing = Math.max(0.0, maxIce - current);
+                if (missing < 0.5) {
+                    return new EconomyActionResult(false, "Khoang đá lạnh đã đầy.", 0, 0, root);
+                }
+                double want = fillAll ? missing : Math.min(missing, Math.max(0.0, requestedAmount != null ? requestedAmount : 100.0));
+                int kgs = Math.max(1, (int) Math.ceil(want));
+                double actualAdd = Math.min(missing, kgs);
+                costVnd = Math.round(actualAdd * ICE_PRICE_PER_KG);
+                if (money < costVnd) {
+                    return new EconomyActionResult(false, "Không đủ tiền nạp đá lạnh (" + formatVnd(costVnd) + ").", 0, 0, root);
+                }
+                root.put("ice", Math.round(Math.min(maxIce, current + actualAdd) * 10.0) / 10.0);
+                message = "🧊 Đã nạp +" + Math.round(actualAdd) + " kg đá lạnh (-" + formatVnd(costVnd) + ").";
+            }
+            case "hull" -> {
+                double current = clampDouble(root.path("hullIntegrity").asDouble(100.0), 0.0, 100.0);
+                double missing = Math.max(0.0, 100.0 - current);
+                if (missing < 0.5) {
+                    return new EconomyActionResult(false, "Thân tàu đang nguyên vẹn 100%.", 0, 0, root);
+                }
+                int repairPct = Math.max(1, (int) Math.ceil(missing));
+                costVnd = repairPct * REPAIR_PRICE_PER_PCT;
+                if (money < costVnd) {
+                    return new EconomyActionResult(false, "Không đủ tiền sửa chữa vỏ tàu (" + formatVnd(costVnd) + ").", 0, 0, root);
+                }
+                root.put("hullIntegrity", 100);
+                message = "🔧 Đã sửa chữa thân tàu lên 100% (-" + formatVnd(costVnd) + ").";
+            }
+            default -> {
+                return new EconomyActionResult(false, "Loại tiếp tế không hợp lệ.", 0, 0, null);
+            }
+        }
+
+        Instant now = Instant.now();
+        root.put("money", money - costVnd);
+        root.put("savedAt", now.toString());
+        persistSaveAndLeaderboard(entity, root, now);
+
+        return new EconomyActionResult(true, message, -costVnd, 0, root);
+    }
+
+    /** Authoritative Vessel Upgrade (Levels 1 -> 4) verified against canonical price table. */
+    @Transactional
+    public EconomyActionResult purchaseUpgrade(Long playerId, String upgradeKey) {
+        if (upgradeKey == null || !UPGRADE_COSTS.containsKey(upgradeKey)) {
+            return new EconomyActionResult(false, "Hạng mục nâng cấp không hợp lệ.", 0, 0, null);
+        }
+        PlayerEntity player = PlayerEntity.findById(playerId);
+        if (player == null) {
+            return new EconomyActionResult(false, "Không tìm thấy tài khoản thuyền trưởng.", 0, 0, null);
+        }
+        PlayerSaveEntity entity = ensureSave(player);
+        ObjectNode root = parseOrCreateRoot(entity);
+
+        ObjectNode upgrades = ensureObject(root, "upgrades");
+        int currentLevel = clampLevel(upgrades.path(upgradeKey).asInt(1));
+        if (currentLevel >= 4) {
+            return new EconomyActionResult(false, "Hạng mục này đã đạt Cấp tối đa (Cấp 4).", 0, 0, root);
+        }
+
+        int nextLevel = currentLevel + 1;
+        long costVnd = UPGRADE_COSTS.get(upgradeKey)[nextLevel - 1];
+        long money = Math.max(0L, root.path("money").asLong(0L));
+        if (money < costVnd) {
+            return new EconomyActionResult(
+                    false,
+                    "Không đủ tiền nâng cấp " + UPGRADE_LABELS.get(upgradeKey) + " (" + formatVnd(costVnd) + ").",
+                    0,
+                    0,
+                    root
+            );
+        }
+
+        Instant now = Instant.now();
+        upgrades.put(upgradeKey, nextLevel);
+        root.put("money", money - costVnd);
+        root.put("savedAt", now.toString());
+        persistSaveAndLeaderboard(entity, root, now);
+
+        String msg = "⚓ Đã nâng cấp " + UPGRADE_LABELS.get(upgradeKey) + " lên Cấp " + nextLevel + "!";
+        return new EconomyActionResult(true, msg, -costVnd, 0, root);
+    }
+
+    /** Authoritative SAR-37 Rescue settlement (Refuel at Sea or Tow to Port). */
+    @Transactional
+    public EconomyActionResult settleRescue(Long playerId, String mode, boolean wasHullFailure) {
+        PlayerEntity player = PlayerEntity.findById(playerId);
+        if (player == null) {
+            return new EconomyActionResult(false, "Không tìm thấy tài khoản thuyền trưởng.", 0, 0, null);
+        }
+        PlayerSaveEntity entity = ensureSave(player);
+        ObjectNode root = parseOrCreateRoot(entity);
+
+        long money = Math.max(0L, root.path("money").asLong(0L));
+        int sonarFuelLv = clampLevel(root.path("upgrades").path("sonarFuel").asInt(1));
+        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+        double currentFuel = clampDouble(root.path("fuel").asDouble(0.0), 0.0, maxFuel);
+        double currentHull = clampDouble(root.path("hullIntegrity").asDouble(100.0), 0.0, 100.0);
+
+        long feePaid;
+        String message;
+
+        if ("REFUEL_AT_SEA".equalsIgnoreCase(mode)) {
+            boolean fullPay = money >= SEA_REFUEL_FEE_VND;
+            feePaid = Math.min(money, SEA_REFUEL_FEE_VND);
+            double liters = fullPay ? 80.0 : 50.0;
+            root.put("fuel", Math.round(Math.min(maxFuel, currentFuel + liters) * 10.0) / 10.0);
+            message = "⛽ SAR-37 đã bơm +" + Math.round(liters) + " L dầu giữa biển (-" + formatVnd(feePaid) + ").";
+        } else if ("TOW_TO_PORT".equalsIgnoreCase(mode)) {
+            feePaid = Math.min(money, TOW_RESCUE_FEE_VND);
+            root.put("fuel", Math.max(currentFuel, Math.min(maxFuel, 40.0)));
+            if (wasHullFailure) {
+                root.put("hullIntegrity", Math.max(currentHull, 25.0));
+                ObjectNode cargoNode = ensureObject(root, "cargo");
+                ObjectNode bySpecies = ensureObject(cargoNode, "bySpeciesKg");
+                for (String sp : SPECIES_KEYS) {
+                    int kg = Math.max(0, (int) Math.round(bySpecies.path(sp).asDouble(0.0)));
+                    bySpecies.put(sp, (int) Math.floor(kg * 0.6));
+                }
+            }
+            message = "⚓ SAR-37 đã lai dắt tàu về cảng Lạch Quèn an toàn (-" + formatVnd(feePaid) + ").";
+        } else {
+            return new EconomyActionResult(false, "Chế độ cứu hộ không hợp lệ.", 0, 0, null);
+        }
+
+        Instant now = Instant.now();
+        root.put("money", Math.max(0L, money - feePaid));
+        root.put("savedAt", now.toString());
+        persistSaveAndLeaderboard(entity, root, now);
+
+        return new EconomyActionResult(true, message, -feePaid, 0, root);
+    }
+
+    /**
+     * Hardens non-economic PUT /api/player/save updates:
+     * Preserves authoritative PostgreSQL `money` and `upgrades`, clamps cargo/fuel/ice to tier caps,
+     * and keeps Redis leaderboard ZSETs synchronized.
+     */
+    @Transactional
+    public ObjectNode mergeAndPersistSafeState(PlayerEntity player, JsonNode incomingBody) {
+        SaveValidationService.ValidatedSave validated = saveValidationService.validateAndExtract(incomingBody);
+        ObjectNode incomingRoot;
+        try {
+            incomingRoot = (ObjectNode) objectMapper.readTree(validated.canonicalJson());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Không thể đọc dữ liệu lưu game.");
+        }
+
+        PlayerSaveEntity entity = PlayerSaveEntity.findByPlayerId(player.id);
+        Instant now = Instant.now();
+        if (entity == null) {
+            saveValidationService.createAndPersistDefaultSave(player, now);
+            entity = PlayerSaveEntity.findByPlayerId(player.id);
+        }
+
+        ObjectNode dbRoot = parseOrCreateRoot(entity);
+
+        // 1. Lock authoritative money & upgrade levels from PostgreSQL (anti-cheat!)
+        long authMoney = Math.max(0L, dbRoot.path("money").asLong(SaveValidationService.INITIAL_MONEY_VND));
+        ObjectNode dbUpgrades = ensureObject(dbRoot, "upgrades");
+        ObjectNode lockedUpgrades = objectMapper.createObjectNode();
+        for (String key : UPGRADE_COSTS.keySet()) {
+            lockedUpgrades.put(key, clampLevel(dbUpgrades.path(key).asInt(1)));
+        }
+        incomingRoot.put("money", authMoney);
+        incomingRoot.set("upgrades", lockedUpgrades);
+
+        // 2. Clamp fuel, ice, hull & fish cargo strictly to the authoritative upgrade tier capacities
+        int holdLv = lockedUpgrades.path("hold").asInt(1);
+        int sonarFuelLv = lockedUpgrades.path("sonarFuel").asInt(1);
+        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+        double maxIce = ICE_CAPACITY_BY_LEVEL[holdLv - 1];
+        int maxFishKg = FISH_CAPACITY_BY_LEVEL[holdLv - 1];
+
+        incomingRoot.put("fuel", Math.round(clampDouble(incomingRoot.path("fuel").asDouble(0.0), 0.0, maxFuel) * 10.0) / 10.0);
+        incomingRoot.put("ice", Math.round(clampDouble(incomingRoot.path("ice").asDouble(0.0), 0.0, maxIce) * 10.0) / 10.0);
+        incomingRoot.put("hullIntegrity", Math.round(clampDouble(incomingRoot.path("hullIntegrity").asDouble(100.0), 0.0, 100.0) * 10.0) / 10.0);
+
+        ObjectNode cargoNode = ensureObject(incomingRoot, "cargo");
+        ObjectNode bySpecies = ensureObject(cargoNode, "bySpeciesKg");
+        clampCargoToCapacity(bySpecies, maxFishKg);
+
+        // 3. Sanitize market multipliers inside [0.80, 1.30]
+        if (incomingRoot.has("market") && incomingRoot.get("market").isObject()) {
+            ObjectNode marketNode = (ObjectNode) incomingRoot.get("market");
+            for (String sp : SPECIES_KEYS) {
+                if (marketNode.has(sp) && marketNode.get(sp).isObject()) {
+                    ObjectNode q = (ObjectNode) marketNode.get(sp);
+                    int base = BASE_PRICES.get(sp);
+                    double mult = clampDouble(q.path("multiplier").asDouble(1.0), 0.80, 1.30);
+                    q.put("basePriceVnd", base);
+                    q.put("multiplier", Math.round(mult * 100.0) / 100.0);
+                    q.put("currentPriceVnd", Math.round(base * mult / 500.0) * 500L);
+                }
+            }
+        }
+
+        // 4. Preserve authoritative totalMoneyEarnedVnd; bound single-save fish delta sanity
+        ObjectNode dbStats = ensureObject(dbRoot, "stats");
+        ObjectNode incStats = ensureObject(incomingRoot, "stats");
+        long dbEarned = Math.max(0L, dbStats.path("totalMoneyEarnedVnd").asLong(0L));
+        incStats.put("totalMoneyEarnedVnd", dbEarned);
+        double dbCaught = Math.max(0.0, dbStats.path("totalFishCaughtKg").asDouble(0.0));
+        double incCaught = Math.max(dbCaught, Math.min(dbCaught + maxFishKg * 2.0, incStats.path("totalFishCaughtKg").asDouble(dbCaught)));
+        incStats.put("totalFishCaughtKg", Math.round(incCaught));
+
+        incomingRoot.put("savedAt", now.toString());
+        persistSaveAndLeaderboard(entity, incomingRoot, now);
+        return incomingRoot;
+    }
+
+    /** Legitimate Cloud Reset ("Chơi lại từ đầu") back to Level-1 starter (3,000,000 VND). */
+    @Transactional
+    public ObjectNode resetPlayerSave(PlayerEntity player) {
+        Instant now = Instant.now();
+        ObjectNode fresh = saveValidationService.createDefaultSaveNode(now);
+        PlayerSaveEntity entity = PlayerSaveEntity.findByPlayerId(player.id);
+        if (entity == null) {
+            entity = new PlayerSaveEntity();
+            entity.player = player;
+        }
+        persistSaveAndLeaderboard(entity, fresh, now);
+        return fresh;
+    }
+
+    private void persistSaveAndLeaderboard(PlayerSaveEntity entity, ObjectNode root, Instant now) {
+        try {
+            entity.saveJson = objectMapper.writeValueAsString(root);
+        } catch (Exception e) {
+            throw new IllegalStateException("Lỗi tuần tự hóa dữ liệu lưu game.", e);
+        }
+        entity.money = Math.max(0L, root.path("money").asLong(0L));
+        entity.totalFishCaughtKg = Math.max(0.0, root.path("stats").path("totalFishCaughtKg").asDouble(0.0));
+        entity.updatedAt = now;
+        entity.persist();
+
+        if (entity.player != null && entity.player.id != null) {
+            leaderboardService.updatePlayerScore(entity.player.id, entity.money, entity.totalFishCaughtKg);
+        }
+    }
+
+    private PlayerSaveEntity ensureSave(PlayerEntity player) {
+        PlayerSaveEntity entity = PlayerSaveEntity.findByPlayerId(player.id);
+        if (entity != null) return entity;
+        saveValidationService.createAndPersistDefaultSave(player, Instant.now());
+        return PlayerSaveEntity.findByPlayerId(player.id);
+    }
+
+    private ObjectNode parseOrCreateRoot(PlayerSaveEntity entity) {
+        JsonNode parsed = saveValidationService.parseStoredJson(entity.saveJson);
+        if (parsed != null && parsed.isObject()) {
+            return (ObjectNode) parsed;
+        }
+        return saveValidationService.createDefaultSaveNode(Instant.now());
+    }
+
+    private ObjectNode ensureObject(ObjectNode parent, String field) {
+        if (parent.has(field) && parent.get(field).isObject()) {
+            return (ObjectNode) parent.get(field);
+        }
+        return parent.putObject(field);
+    }
+
+    private void clampCargoToCapacity(ObjectNode bySpecies, int maxHoldKg) {
+        int remaining = maxHoldKg;
+        for (String sp : SPECIES_KEYS) {
+            int raw = Math.max(0, (int) Math.round(bySpecies.path(sp).asDouble(0.0)));
+            int clamped = Math.min(raw, remaining);
+            bySpecies.put(sp, clamped);
+            remaining -= clamped;
+        }
+    }
+
+    private int sumCargo(ObjectNode bySpecies) {
+        int sum = 0;
+        for (String sp : SPECIES_KEYS) {
+            sum += Math.max(0, (int) Math.round(bySpecies.path(sp).asDouble(0.0)));
+        }
+        return sum;
+    }
+
+    private int resolveSafeMarketPrice(JsonNode marketNode, String speciesId) {
+        int base = BASE_PRICES.getOrDefault(speciesId, 35_000);
+        if (marketNode != null && marketNode.has(speciesId)) {
+            double mult = clampDouble(marketNode.path(speciesId).path("multiplier").asDouble(1.0), 0.80, 1.30);
+            return (int) (Math.round((base * mult) / 500.0) * 500L);
+        }
+        return base;
+    }
+
+    private double computeFreshnessMultiplier(double freshnessPct) {
+        if (freshnessPct >= 95.0) return 1.05;
+        if (freshnessPct >= 85.0) return 1.0;
+        double t = clampDouble((freshnessPct - 25.0) / 60.0, 0.0, 1.0);
+        return 0.45 + 0.55 * t;
+    }
+
+    private static int clampLevel(int lv) {
+        return Math.max(1, Math.min(4, lv));
+    }
+
+    private static double clampDouble(double v, double min, double max) {
+        if (!Double.isFinite(v)) return min;
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private static String formatNumber(long n) {
+        return NumberFormat.getIntegerInstance(Locale.forLanguageTag("vi-VN")).format(n);
+    }
+
+    private static String formatVnd(long amount) {
+        return formatNumber(amount) + " đ";
+    }
+}
