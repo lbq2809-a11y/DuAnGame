@@ -20,7 +20,7 @@ import {
   type StoredAuthSession,
 } from './network/ApiClient';
 import { MultiplayerClient } from './network/MultiplayerClient';
-import { VoiceChatClient, type VoiceDiagnostics } from './network/VoiceChatClient';
+import { VoiceChatClient } from './network/VoiceChatClient';
 import type {
   AudioSettings,
   EngineMetrics,
@@ -269,14 +269,9 @@ export function App() {
   });
   const [engineReady, setEngineReady] = useState<boolean>(false);
 
-  // Step 6D: WebRTC VHF Voice Chat & Alongside Sea Trading states
+  // Step 6D: Walkie-Talkie VHF Audio (WebSocket) & Alongside Sea Trading states
   const [voiceTransmitting, setVoiceTransmitting] = useState<boolean>(false);
   const [activeVoiceSpeakers, setActiveVoiceSpeakers] = useState<VoiceSpeakerInfo[]>([]);
-  const [voiceDiagnostics, setVoiceDiagnostics] = useState<VoiceDiagnostics>({
-    iceState: 'idle',
-    rxCount: 0,
-    peerCount: 0,
-  });
   const [incomingTradeInvite, setIncomingTradeInvite] = useState<TradeInviteEvent | null>(null);
   const [pendingTradeInfo, setPendingTradeInfo] = useState<{
     tradeId: string;
@@ -641,7 +636,7 @@ export function App() {
         if (status === 'connected') {
           setServerWakeStatus('online');
         } else {
-          voiceChatRef.current?.disconnectAllPeers();
+          voiceChatRef.current?.clearPlaybackQueue();
           setIncomingTradeInvite(null);
           setPendingTradeInfo(null);
           setActiveTradeSession(null);
@@ -671,7 +666,6 @@ export function App() {
       },
       onPlayerLeave: (ev) => {
         engineRef.current?.removeRemotePlayer(ev.playerId);
-        voiceChatRef.current?.removePeer(ev.playerId);
         engineRef.current?.notifySystemAlert('info', `⚓ Tàu ${ev.boatCode} đã rời ngư trường.`);
       },
       onPlayerHorn: (ev) => {
@@ -679,12 +673,11 @@ export function App() {
           engineRef.current?.playRemoteBoatHorn(ev.x, ev.z);
         }
       },
-      onVoiceSignal: (ev) => {
-        void voiceChatRef.current?.handleSignal(ev);
+      onVhfAudio: (packet) => {
+        voiceChatRef.current?.handleIncomingVhfAudio(packet);
       },
       onVoiceSpeaking: (ev) => {
         engineRef.current?.setRemotePlayerSpeaking(ev.playerId, ev.speaking);
-        voiceChatRef.current?.setPeerSpeaking(ev.playerId, ev.boatCode, ev.displayName, ev.speaking);
       },
       onTradeInvite: (ev) => {
         setIncomingTradeInvite(ev);
@@ -765,7 +758,7 @@ export function App() {
       },
       onSessionRejected: (code) => {
         engineRef.current?.setMultiplayerActive(false);
-        voiceChatRef.current?.disconnectAllPeers();
+        voiceChatRef.current?.clearPlaybackQueue();
         if (code === 4002) {
           engineRef.current?.notifySystemAlert(
             'warning',
@@ -784,18 +777,17 @@ export function App() {
     multiplayerClientRef.current = client;
 
     const voice = new VoiceChatClient({
-      getAudioTarget: () => engineRef.current?.getVoiceAudioTarget() ?? null,
-      sendSignal: (type, targetId, payload) => client.sendVoiceSignal(type, targetId, payload),
+      sendVhfAudio: (packet) => client.sendVhfAudio(packet),
       sendSpeaking: (speaking) => client.sendVoiceSpeaking(speaking),
       onLocalSpeakingChange: (speaking) => {
         setVoiceTransmitting(speaking);
         engineRef.current?.setVoiceTransmitting(speaking);
       },
+      onRemotePlaybackSpeakingChange: (playerId, speaking) => {
+        engineRef.current?.setRemotePlayerSpeaking(playerId, speaking);
+      },
       onActiveSpeakersChange: (speakers) => {
         setActiveVoiceSpeakers(speakers);
-      },
-      onDiagnosticsChange: (diag) => {
-        setVoiceDiagnostics(diag);
       },
       onWarning: (msg) => {
         engineRef.current?.notifySystemAlert('warning', msg);
@@ -817,7 +809,15 @@ export function App() {
     if (!engineReady || !client) return;
 
     const token = authSession?.token ?? null;
-    voice?.setLocalPlayerId(authSession?.player.id ?? null);
+    voice?.setLocalIdentity(
+      authSession
+        ? {
+            playerId: authSession.player.id,
+            boatCode: authSession.player.boatCode,
+            displayName: authSession.player.displayName,
+          }
+        : null,
+    );
     if (!token) {
       client.disconnect();
       engineRef.current?.setMultiplayerActive(false);
@@ -827,10 +827,16 @@ export function App() {
     client.connect(token);
     return () => {
       client.disconnect();
-      voice?.disconnectAllPeers();
+      voice?.clearPlaybackQueue();
       engineRef.current?.setMultiplayerActive(false);
     };
-  }, [engineReady, authSession?.token, authSession?.player.id]);
+  }, [
+    engineReady,
+    authSession?.token,
+    authSession?.player.id,
+    authSession?.player.boatCode,
+    authSession?.player.displayName,
+  ]);
 
   // Keep VoiceChatClient continuous-mic toggle & playback audio settings synced with Settings
   useEffect(() => {
@@ -1490,7 +1496,6 @@ export function App() {
         voiceSpeakerMuted={audioSettings.voiceSpeakerMuted}
         voiceContinuousMode={audioSettings.voiceContinuousMode}
         activeVoiceSpeakers={activeVoiceSpeakers}
-        voiceDiagnostics={voiceDiagnostics}
         nearbyTradeBoat={metrics.nearbyTradeBoat}
         incomingTradeInvite={incomingTradeInvite}
         pendingTradeTargetCode={pendingTradeInfo?.boatCode ?? null}

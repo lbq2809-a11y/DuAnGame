@@ -274,9 +274,12 @@ public class WorldRoomRegistry {
             // --- VHF Channel 16 Community Text Chat (Step 6C) ---
             case "CHAT_SEND" -> handleChatSend(client, root, nowMs);
 
-            // --- WebRTC VHF Voice Chat Signaling (Step 6D) ---
-            case "VOICE_OFFER", "VOICE_ANSWER", "VOICE_ICE" -> relayVoiceSignal(client, type, root);
+            // --- Walkie-Talkie VHF Audio Broadcast over WebSocket ---
+            case "vhf_audio" -> handleVhfAudioBroadcast(client, root);
             case "VOICE_SPEAKING" -> handleVoiceSpeaking(client, root);
+
+            // --- Legacy WebRTC signaling kept harmlessly for backwards compatibility ---
+            case "VOICE_OFFER", "VOICE_ANSWER", "VOICE_ICE" -> relayVoiceSignal(client, type, root);
 
             // --- Alongside Sea Trading (Step 6D) ---
             case "TRADE_INVITE" -> handleTradeInvite(client, root);
@@ -361,7 +364,39 @@ public class WorldRoomRegistry {
     }
 
     // =========================================================================
-    // WebRTC VHF Voice Signaling
+    // Walkie-Talkie VHF Audio Broadcast over WebSocket (1 MB max frame)
+    // =========================================================================
+
+    private void handleVhfAudioBroadcast(ActiveClient sender, JsonNode root) {
+        String audioBase64 = root.path("audioBase64").asText("");
+        if (audioBase64.isEmpty() || audioBase64.length() > 950_000) {
+            return;
+        }
+        String mimeType = root.path("mimeType").asText("audio/webm");
+        if (mimeType.length() > 80) {
+            mimeType = "audio/webm";
+        }
+        String senderName = root.path("senderName").asText("");
+        if (senderName.isBlank()) {
+            senderName = sender.presence.boatCode + " · " + sender.presence.displayName;
+        } else if (senderName.length() > 64) {
+            senderName = senderName.substring(0, 64);
+        }
+
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("type", "vhf_audio");
+        out.put("senderId", sender.playerId);
+        out.put("senderName", senderName);
+        out.put("boatCode", sender.presence.boatCode);
+        out.put("displayName", sender.presence.displayName);
+        out.put("mimeType", mimeType);
+        out.put("audioBase64", audioBase64);
+
+        broadcastEventExcept(sender.playerId, out.toString());
+    }
+
+    // =========================================================================
+    // WebRTC VHF Voice Signaling (legacy)
     // =========================================================================
 
     private void relayVoiceSignal(ActiveClient sender, String type, JsonNode root) {

@@ -32,12 +32,13 @@ export interface RemotePlayerState {
   speaking: boolean;
 }
 
-export interface VoiceSignalEvent {
-  type: 'VOICE_OFFER' | 'VOICE_ANSWER' | 'VOICE_ICE';
-  fromPlayerId: number;
+export interface VhfAudioPacket {
+  senderId: number;
+  senderName: string;
   boatCode: string;
   displayName: string;
-  payload: unknown;
+  mimeType: string;
+  audioBase64: string;
 }
 
 export interface VoiceSpeakingEvent {
@@ -113,7 +114,7 @@ export interface MultiplayerClientCallbacks {
   onPlayerJoin?: (event: PlayerJoinLeaveEvent) => void;
   onPlayerLeave?: (event: PlayerJoinLeaveEvent) => void;
   onPlayerHorn?: (event: PlayerHornEvent) => void;
-  onVoiceSignal?: (event: VoiceSignalEvent) => void;
+  onVhfAudio?: (event: VhfAudioPacket) => void;
   onVoiceSpeaking?: (event: VoiceSpeakingEvent) => void;
   onTradeInvite?: (event: TradeInviteEvent) => void;
   onTradeInviteSent?: (event: TradeInviteSentEvent) => void;
@@ -373,12 +374,19 @@ export class MultiplayerClient {
     this.sendRawJson({ type: 'HORN', active });
   }
 
-  public sendVoiceSignal(
-    type: 'VOICE_OFFER' | 'VOICE_ANSWER' | 'VOICE_ICE',
-    targetPlayerId: number,
-    payload: unknown,
-  ): void {
-    this.sendRawJson({ type, targetPlayerId, payload });
+  public sendVhfAudio(packet: {
+    senderId: number;
+    senderName: string;
+    mimeType: string;
+    audioBase64: string;
+  }): void {
+    this.sendRawJson({
+      type: 'vhf_audio',
+      senderId: packet.senderId,
+      senderName: packet.senderName,
+      mimeType: packet.mimeType,
+      audioBase64: packet.audioBase64,
+    });
   }
 
   public sendVoiceSpeaking(speaking: boolean): void {
@@ -604,14 +612,26 @@ export class MultiplayerClient {
         z: Number(parsed.z) || 0,
         active: Boolean(parsed.active),
       });
-    } else if (type === 'VOICE_OFFER' || type === 'VOICE_ANSWER' || type === 'VOICE_ICE') {
-      this.callbacks.onVoiceSignal?.({
-        type,
-        fromPlayerId: Number(parsed.fromPlayerId) || 0,
-        boatCode: typeof parsed.boatCode === 'string' ? parsed.boatCode : 'NA-00000-TS',
-        displayName: typeof parsed.displayName === 'string' ? parsed.displayName : 'Thuyền trưởng',
-        payload: parsed.payload,
-      });
+    } else if (type === 'vhf_audio') {
+      const audioBase64 = typeof parsed.audioBase64 === 'string' ? parsed.audioBase64 : '';
+      if (audioBase64.length > 0) {
+        const boatCode =
+          typeof parsed.boatCode === 'string' ? parsed.boatCode : 'NA-00000-TS';
+        const displayName =
+          typeof parsed.displayName === 'string' ? parsed.displayName : 'Thuyền trưởng';
+        const senderName =
+          typeof parsed.senderName === 'string' && parsed.senderName.trim().length > 0
+            ? parsed.senderName.trim()
+            : boatCode;
+        this.callbacks.onVhfAudio?.({
+          senderId: Number(parsed.senderId) || 0,
+          senderName,
+          boatCode,
+          displayName,
+          mimeType: typeof parsed.mimeType === 'string' ? parsed.mimeType : 'audio/webm',
+          audioBase64,
+        });
+      }
     } else if (type === 'VOICE_SPEAKING') {
       this.callbacks.onVoiceSpeaking?.({
         playerId: Number(parsed.playerId) || 0,

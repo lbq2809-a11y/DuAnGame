@@ -232,20 +232,29 @@ export function TouchControls({
 
               <button
                 type="button"
-                onPointerDown={(e) => {
+                onMouseDown={(e) => {
                   e.stopPropagation();
-                  try {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                  } catch {
-                    // Ignore
-                  }
                   onVoicePttChange(true);
                 }}
-                onPointerUp={(e) => {
+                onMouseUp={(e) => {
                   e.stopPropagation();
                   onVoicePttChange(false);
                 }}
-                onPointerCancel={(e) => {
+                onMouseLeave={(e) => {
+                  e.stopPropagation();
+                  onVoicePttChange(false);
+                }}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onVoicePttChange(true);
+                }}
+                onTouchEnd={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onVoicePttChange(false);
+                }}
+                onTouchCancel={(e) => {
                   e.stopPropagation();
                   onVoicePttChange(false);
                 }}
