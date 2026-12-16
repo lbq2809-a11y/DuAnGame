@@ -26,6 +26,7 @@ interface SettingsModalProps {
   onShowKeyHintsChange: (show: boolean) => void;
   onTouchControlModeChange: (mode: TouchControlMode) => void;
   onAudioSettingsChange: (partial: Partial<AudioSettings>) => void;
+  onTestAudio: () => void;
   onSaveNow: () => void;
   onResetProgress: () => void;
   onClose: () => void;
@@ -55,6 +56,7 @@ export function SettingsModal({
   onShowKeyHintsChange,
   onTouchControlModeChange,
   onAudioSettingsChange,
+  onTestAudio,
   onSaveNow,
   onResetProgress,
   onClose,
@@ -255,19 +257,34 @@ export function SettingsModal({
 
           {/* 3. Maritime Web Audio Volume Controls */}
           <div className="space-y-2.5 rounded-xl border border-white/10 bg-slate-900/60 p-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-slate-200">🔊 Âm lượng hàng hải</span>
-              <button
-                type="button"
-                onClick={() => onAudioSettingsChange({ muted: !audioSettings.muted })}
-                className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-bold transition ${
-                  audioSettings.muted
-                    ? 'border-rose-400/70 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
-                    : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                }`}
-              >
-                {audioSettings.muted ? '🔇 Đang tắt tiếng [M]' : '🔊 Đang bật [M]'}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onTestAudio}
+                  className="cursor-pointer rounded-md border border-sky-400/55 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200 transition hover:bg-sky-500/30"
+                >
+                  🔔 Thử âm thanh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (audioSettings.muted) {
+                      onTestAudio();
+                    } else {
+                      onAudioSettingsChange({ muted: true });
+                    }
+                  }}
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-bold transition ${
+                    audioSettings.muted
+                      ? 'border-rose-400/70 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                      : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  }`}
+                >
+                  {audioSettings.muted ? '🔇 Đang tắt [M]' : '🔊 Đang bật [M]'}
+                </button>
+              </div>
             </div>
 
             <div className={`space-y-2 ${audioSettings.muted ? 'opacity-50' : ''}`}>

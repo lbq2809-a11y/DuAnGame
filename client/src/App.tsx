@@ -1171,6 +1171,11 @@ export function App() {
     if (next) setAudioSettings(next);
   }, []);
 
+  const handleTestAudio = useCallback(() => {
+    const next = engineRef.current?.playAudioTestBeep();
+    if (next) setAudioSettings(next);
+  }, []);
+
   const handleHornChange = useCallback((active: boolean) => {
     engineRef.current?.setHornActive(active);
   }, []);
@@ -1575,6 +1580,7 @@ export function App() {
           onShowKeyHintsChange={setShowKeyHints}
           onTouchControlModeChange={handleTouchControlModeChange}
           onAudioSettingsChange={handleAudioSettingsChange}
+          onTestAudio={handleTestAudio}
           onSaveNow={handleSaveNow}
           onResetProgress={handleResetProgress}
           onClose={() => setSettingsOpen(false)}

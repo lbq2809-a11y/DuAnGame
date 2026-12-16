@@ -672,7 +672,14 @@ export class GameEngine {
   }
 
   public toggleAudioMute(): AudioSettings {
-    const next = this.audioSystem.toggleMute();
+    const wasMuted = this.audioSystem.getSettings().muted;
+    const next = wasMuted ? this.audioSystem.playTestBeep() : this.audioSystem.toggleMute();
+    this.onAudioSettingsChange?.(next);
+    return next;
+  }
+
+  public playAudioTestBeep(): AudioSettings {
+    const next = this.audioSystem.playTestBeep();
     this.onAudioSettingsChange?.(next);
     return next;
   }

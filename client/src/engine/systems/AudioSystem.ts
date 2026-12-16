@@ -155,6 +155,23 @@ const OPTIONAL_THUNDER_SAMPLE_URLS = [
   '/audio/thunder_3.mp3',
 ] as const;
 
+// Minimal valid 1-sample silent PCM WAV data URI to force iOS WebKit audio session into playback mode
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function setIosAudioSessionPlayback(): void {
+  try {
+    if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
+      const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+      if (session && session.type !== 'playback') {
+        session.type = 'playback';
+      }
+    }
+  } catch {
+    // Ignore unsupported or restricted audioSession environments
+  }
+}
+
 /**
  * Pure Web Audio API Maritime Sound Engine (Step 5B):
  *   - Autoplay-safe lazy initialization on first user gesture + smooth tab-blur attenuation
@@ -172,6 +189,9 @@ export class AudioSystem {
   private disposed = false;
   private tabHidden = document.hidden;
   private settings: AudioSettings;
+  private silentHtmlAudio: HTMLAudioElement | null = null;
+  private iosMediaUnlocked = false;
+  private needsGestureResume = true;
 
   // Bus nodes
   private masterGain: GainNode | null = null;
@@ -244,30 +264,65 @@ export class AudioSystem {
       ...initialSettings,
     };
 
-    window.addEventListener('pointerdown', this.handleFirstGesture, { passive: true });
-    window.addEventListener('keydown', this.handleFirstGesture, { passive: true });
+    setIosAudioSessionPlayback();
+    this.prepareSilentHtmlAudio();
+
+    // iOS Safari & Chrome (WKWebView) strictly require synchronous unlock inside touchend / click
+    // Use capture=true so buttons calling stopPropagation() still unlock audio on first tap
+    window.addEventListener('touchend', this.handleUnlockGesture, { passive: true, capture: true });
+    window.addEventListener('click', this.handleUnlockGesture, { passive: true, capture: true });
+    window.addEventListener('keydown', this.handleUnlockGesture, { passive: true, capture: true });
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
-  private readonly handleFirstGesture = (): void => {
-    if (this.disposed) return;
-    if (!this.ctx) {
-      this.initAudioGraph();
-    } else if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+  private prepareSilentHtmlAudio(): void {
+    if (typeof document === 'undefined' || this.silentHtmlAudio) return;
+    try {
+      const audio = document.createElement('audio');
+      audio.src = SILENT_WAV_DATA_URI;
+      audio.preload = 'auto';
+      audio.setAttribute('playsinline', '');
+      audio.setAttribute('webkit-playsinline', '');
+      audio.volume = 0.01;
+      this.silentHtmlAudio = audio;
+    } catch {
+      this.silentHtmlAudio = null;
     }
-    window.removeEventListener('pointerdown', this.handleFirstGesture);
-    window.removeEventListener('keydown', this.handleFirstGesture);
+  }
+
+  private readonly handleUnlockGesture = (): void => {
+    if (this.disposed) return;
+    if (this.ctx && this.ctx.state === 'running' && this.iosMediaUnlocked && !this.needsGestureResume) {
+      return;
+    }
+    this.unlockFromUserGesture();
   };
 
   private readonly handleVisibilityChange = (): void => {
     this.tabHidden = document.hidden;
     this.syncBusVolumes();
     if (this.ctx) {
-      if (this.tabHidden && this.ctx.state === 'running') {
-        void this.ctx.suspend();
-      } else if (!this.tabHidden && this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+      if (this.tabHidden) {
+        this.needsGestureResume = true;
+        if (this.ctx.state === 'running') {
+          void this.ctx.suspend().catch(() => {});
+        }
+      } else {
+        // Attempt immediate resume on return; also keep needsGestureResume=true so next tap resumes on iOS
+        this.needsGestureResume = true;
+        if (this.ctx.state !== 'running') {
+          void this.ctx
+            .resume()
+            .then(() => {
+              if (this.ctx && this.ctx.state === 'running') {
+                this.needsGestureResume = false;
+                this.syncBusVolumes();
+              }
+            })
+            .catch(() => {});
+        } else {
+          this.needsGestureResume = false;
+        }
       }
     }
   };
@@ -296,7 +351,8 @@ export class AudioSystem {
 
     // Master & 3 Sub-Buses
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = 0;
+    this.masterGain.gain.value =
+      this.settings.muted || this.tabHidden ? 0 : this.settings.masterVolume;
     this.masterGain.connect(limiter);
 
     this.engineBus = ctx.createGain();
@@ -374,8 +430,8 @@ export class AudioSystem {
     this.setupMarineAirHorn(ctx);
 
     this.syncBusVolumes();
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
+    if (ctx.state !== 'running') {
+      void ctx.resume().catch(() => {});
     }
   }
 
@@ -660,14 +716,136 @@ export class AudioSystem {
     this.hornAirGain.connect(this.sfxBus);
   }
 
-  /** Explicit unlock called from the Mobile Welcome Splash button (valid user gesture). */
+  /**
+   * Synchronous iOS WebKit (Safari & Chrome WKWebView) audio unlock:
+   * - Forces navigator.audioSession.type = 'playback' when supported
+   * - Creates/resumes AudioContext synchronously whenever state !== 'running' (handles 'suspended' & 'interrupted')
+   * - Plays a 1-sample silent AudioBuffer AND a silent <audio playsinline> base64 WAV to activate iOS media output
+   */
   public unlockFromUserGesture(): void {
     if (this.disposed) return;
+
+    setIosAudioSessionPlayback();
+
     if (!this.ctx) {
       this.initAudioGraph();
-    } else if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
     }
+
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    // 1. Synchronous resume whenever state is 'suspended' OR iOS 'interrupted'
+    if (ctx.state !== 'running') {
+      try {
+        const resumePromise = ctx.resume();
+        if (resumePromise && typeof resumePromise.then === 'function') {
+          void resumePromise
+            .then(() => {
+              if (!this.disposed && this.ctx && this.ctx.state === 'running') {
+                this.needsGestureResume = false;
+                this.syncBusVolumes();
+              }
+            })
+            .catch(() => {});
+        }
+      } catch {
+        // Ignore transient resume errors
+      }
+    } else {
+      this.needsGestureResume = false;
+    }
+
+    // 2. First-touch silent WebAudio buffer + <audio playsinline> base64 WAV to wake iOS hardware audio
+    if (!this.iosMediaUnlocked || ctx.state !== 'running') {
+      try {
+        const silentBuf = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ctx.destination);
+        src.start(0);
+      } catch {
+        // Ignore
+      }
+
+      if (!this.silentHtmlAudio) {
+        this.prepareSilentHtmlAudio();
+      }
+      if (this.silentHtmlAudio) {
+        try {
+          this.silentHtmlAudio.currentTime = 0;
+          const playPromise = this.silentHtmlAudio.play();
+          if (playPromise && typeof playPromise.then === 'function') {
+            void playPromise
+              .then(() => {
+                this.iosMediaUnlocked = true;
+              })
+              .catch(() => {
+                // Retry on next tap if iOS rejected this gesture
+              });
+          } else {
+            this.iosMediaUnlocked = true;
+          }
+        } catch {
+          // Retry on next tap
+        }
+      } else {
+        this.iosMediaUnlocked = true;
+      }
+    }
+
+    this.syncBusVolumes();
+  }
+
+  /**
+   * Immediately unlocks AudioContext, ensures audible unmuted gain, and plays a crisp
+   * 600 Hz 0.15s Web Audio test beep to verify speaker output on iOS/Android/PC.
+   */
+  public playTestBeep(): AudioSettings {
+    if (this.disposed) return this.getSettings();
+
+    // Ensure unmuted and non-zero volume so test beep is unmistakably audible
+    const nextMaster =
+      this.settings.masterVolume < 0.15 ? DEFAULT_AUDIO_SETTINGS.masterVolume : this.settings.masterVolume;
+    const nextSfx =
+      this.settings.sfxVolume < 0.2 ? DEFAULT_AUDIO_SETTINGS.sfxVolume : this.settings.sfxVolume;
+    if (this.settings.muted || nextMaster !== this.settings.masterVolume || nextSfx !== this.settings.sfxVolume) {
+      this.settings = {
+        ...this.settings,
+        muted: false,
+        masterVolume: nextMaster,
+        sfxVolume: nextSfx,
+      };
+      saveAudioSettings(this.settings);
+    }
+
+    this.unlockFromUserGesture();
+
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain || !this.sfxBus) return this.getSettings();
+
+    const now = ctx.currentTime;
+    // Snap master & sfx gain immediately so the 0.15s beep isn't swallowed by a slow ramp
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setValueAtTime(this.settings.masterVolume, now);
+    this.sfxBus.gain.cancelScheduledValues(now);
+    this.sfxBus.gain.setValueAtTime(this.settings.sfxVolume, now);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(600, now);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(0.32, now + 0.012);
+    env.gain.setValueAtTime(0.3, now + 0.115);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+
+    osc.connect(env);
+    env.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.16);
+
+    return this.getSettings();
   }
 
   public getSettings(): AudioSettings {
@@ -692,7 +870,11 @@ export class AudioSystem {
           : this.settings.sfxVolume,
     };
     saveAudioSettings(this.settings);
-    this.syncBusVolumes();
+    if (!this.settings.muted) {
+      this.unlockFromUserGesture();
+    } else {
+      this.syncBusVolumes();
+    }
     return { ...this.settings };
   }
 
@@ -733,7 +915,7 @@ export class AudioSystem {
     if (!this.ctx) {
       this.initAudioGraph();
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state !== 'running') {
       void this.ctx.resume().catch(() => {});
     }
     if (!this.ctx || !this.voiceInputFilter) return null;
@@ -909,8 +1091,8 @@ export class AudioSystem {
   public setHornActive(active: boolean): void {
     if (this.hornActive === active) return;
     this.hornActive = active;
-    if (active && !this.ctx) {
-      this.initAudioGraph();
+    if (active) {
+      this.unlockFromUserGesture();
     }
     if (!this.ctx || !this.hornGain || !this.hornAirGain || !this.hornOscA || !this.hornOscB) {
       return;
@@ -1601,9 +1783,20 @@ export class AudioSystem {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    window.removeEventListener('pointerdown', this.handleFirstGesture);
-    window.removeEventListener('keydown', this.handleFirstGesture);
+    window.removeEventListener('touchend', this.handleUnlockGesture, true);
+    window.removeEventListener('click', this.handleUnlockGesture, true);
+    window.removeEventListener('keydown', this.handleUnlockGesture, true);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+
+    if (this.silentHtmlAudio) {
+      try {
+        this.silentHtmlAudio.pause();
+        this.silentHtmlAudio.src = '';
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.silentHtmlAudio = null;
+    }
 
     for (const id of this.pendingThunderTimers) {
       window.clearTimeout(id);
