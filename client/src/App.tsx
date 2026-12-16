@@ -271,6 +271,7 @@ export function App() {
 
   // Step 6D: Walkie-Talkie VHF Audio (WebSocket) & Alongside Sea Trading states
   const [voiceTransmitting, setVoiceTransmitting] = useState<boolean>(false);
+  const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
   const [activeVoiceSpeakers, setActiveVoiceSpeakers] = useState<VoiceSpeakerInfo[]>([]);
   const [incomingTradeInvite, setIncomingTradeInvite] = useState<TradeInviteEvent | null>(null);
   const [pendingTradeInfo, setPendingTradeInfo] = useState<{
@@ -777,6 +778,7 @@ export function App() {
     multiplayerClientRef.current = client;
 
     const voice = new VoiceChatClient({
+      getAudioContext: () => engineRef.current?.getVoiceAudioTarget()?.ctx ?? null,
       sendVhfAudio: (packet) => client.sendVhfAudio(packet),
       sendSpeaking: (speaking) => client.sendVoiceSpeaking(speaking),
       onLocalSpeakingChange: (speaking) => {
@@ -788,6 +790,9 @@ export function App() {
       },
       onActiveSpeakersChange: (speakers) => {
         setActiveVoiceSpeakers(speakers);
+      },
+      onStatusFeedback: (msg) => {
+        setVoiceStatusMsg(msg);
       },
       onWarning: (msg) => {
         engineRef.current?.notifySystemAlert('warning', msg);
@@ -1493,6 +1498,7 @@ export function App() {
         cloudSynced={Boolean(authSession) && cloudSyncState !== 'error'}
         multiplayer={multiplayer}
         voiceTransmitting={voiceTransmitting}
+        voiceStatusMsg={voiceStatusMsg}
         voiceSpeakerMuted={audioSettings.voiceSpeakerMuted}
         voiceContinuousMode={audioSettings.voiceContinuousMode}
         activeVoiceSpeakers={activeVoiceSpeakers}

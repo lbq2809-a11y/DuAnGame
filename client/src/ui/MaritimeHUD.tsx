@@ -41,6 +41,7 @@ interface MaritimeHUDProps {
   cloudSynced: boolean;
   multiplayer: MultiplayerStatusTelemetry;
   voiceTransmitting: boolean;
+  voiceStatusMsg: string | null;
   voiceSpeakerMuted: boolean;
   voiceContinuousMode: boolean;
   activeVoiceSpeakers: VoiceSpeakerInfo[];
@@ -180,6 +181,7 @@ export function MaritimeHUD({
   cloudSynced,
   multiplayer,
   voiceTransmitting,
+  voiceStatusMsg,
   voiceSpeakerMuted,
   voiceContinuousMode,
   activeVoiceSpeakers,
@@ -502,7 +504,12 @@ export function MaritimeHUD({
             </span>
             {voiceTransmitting && (
               <span className="animate-pulse rounded-full border border-emerald-300/75 bg-emerald-950/90 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 shadow-lg backdrop-blur-md">
-                🎙️ Bạn đang phát bộ đàm...
+                🎙 Đang thu âm...
+              </span>
+            )}
+            {!voiceTransmitting && voiceStatusMsg && (
+              <span className="rounded-full border border-sky-300/70 bg-sky-950/90 px-2.5 py-0.5 text-[10px] font-bold text-sky-100 shadow-lg backdrop-blur-md">
+                {voiceStatusMsg}
               </span>
             )}
             {activeVoiceSpeakers.slice(0, 3).map((sp) => (
