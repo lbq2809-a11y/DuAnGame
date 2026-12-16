@@ -44,6 +44,7 @@ interface MaritimeHUDProps {
   voiceSpeakerMuted: boolean;
   voiceContinuousMode: boolean;
   activeVoiceSpeakers: VoiceSpeakerInfo[];
+  voiceDiagnostics: { iceState: string; rxCount: number; peerCount: number };
   nearbyTradeBoat: NearbyTradeCandidate | null;
   incomingTradeInvite: TradeInviteEvent | null;
   pendingTradeTargetCode: string | null;
@@ -183,6 +184,7 @@ export function MaritimeHUD({
   voiceSpeakerMuted,
   voiceContinuousMode,
   activeVoiceSpeakers,
+  voiceDiagnostics,
   nearbyTradeBoat,
   incomingTradeInvite,
   pendingTradeTargetCode,
@@ -494,10 +496,24 @@ export function MaritimeHUD({
           </div>
         </div>
 
-        {/* Active VHF Voice Speakers Chip (when local mic or remote captains are speaking) */}
+        {/* Active VHF Voice Speakers + Compact WebRTC ICE/Rx Status Pill */}
         {multiplayer.status === 'connected' &&
-          (voiceTransmitting || activeVoiceSpeakers.length > 0) && (
+          (voiceTransmitting || activeVoiceSpeakers.length > 0 || voiceDiagnostics.peerCount > 0) && (
             <div className="flex flex-wrap items-center justify-center gap-1">
+              <span
+                className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold shadow backdrop-blur-md ${
+                  voiceDiagnostics.iceState === 'connected'
+                    ? 'border-emerald-400/50 bg-emerald-950/85 text-emerald-200'
+                    : voiceDiagnostics.iceState === 'checking'
+                      ? 'border-amber-400/50 bg-amber-950/85 text-amber-200'
+                      : voiceDiagnostics.iceState === 'failed' ||
+                          voiceDiagnostics.iceState === 'disconnected'
+                        ? 'border-rose-400/60 bg-rose-950/85 text-rose-200'
+                        : 'border-slate-500/40 bg-slate-950/80 text-slate-300'
+                }`}
+              >
+                VHF: {voiceDiagnostics.iceState} | Rx: {voiceDiagnostics.rxCount}
+              </span>
               {voiceTransmitting && (
                 <span className="animate-pulse rounded-full border border-emerald-300/75 bg-emerald-950/90 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 shadow-lg backdrop-blur-md">
                   🎙️ Bạn đang phát VHF...

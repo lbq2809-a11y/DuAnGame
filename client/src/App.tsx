@@ -20,7 +20,7 @@ import {
   type StoredAuthSession,
 } from './network/ApiClient';
 import { MultiplayerClient } from './network/MultiplayerClient';
-import { VoiceChatClient } from './network/VoiceChatClient';
+import { VoiceChatClient, type VoiceDiagnostics } from './network/VoiceChatClient';
 import type {
   AudioSettings,
   EngineMetrics,
@@ -272,6 +272,11 @@ export function App() {
   // Step 6D: WebRTC VHF Voice Chat & Alongside Sea Trading states
   const [voiceTransmitting, setVoiceTransmitting] = useState<boolean>(false);
   const [activeVoiceSpeakers, setActiveVoiceSpeakers] = useState<VoiceSpeakerInfo[]>([]);
+  const [voiceDiagnostics, setVoiceDiagnostics] = useState<VoiceDiagnostics>({
+    iceState: 'idle',
+    rxCount: 0,
+    peerCount: 0,
+  });
   const [incomingTradeInvite, setIncomingTradeInvite] = useState<TradeInviteEvent | null>(null);
   const [pendingTradeInfo, setPendingTradeInfo] = useState<{
     tradeId: string;
@@ -788,6 +793,9 @@ export function App() {
       },
       onActiveSpeakersChange: (speakers) => {
         setActiveVoiceSpeakers(speakers);
+      },
+      onDiagnosticsChange: (diag) => {
+        setVoiceDiagnostics(diag);
       },
       onWarning: (msg) => {
         engineRef.current?.notifySystemAlert('warning', msg);
@@ -1482,6 +1490,7 @@ export function App() {
         voiceSpeakerMuted={audioSettings.voiceSpeakerMuted}
         voiceContinuousMode={audioSettings.voiceContinuousMode}
         activeVoiceSpeakers={activeVoiceSpeakers}
+        voiceDiagnostics={voiceDiagnostics}
         nearbyTradeBoat={metrics.nearbyTradeBoat}
         incomingTradeInvite={incomingTradeInvite}
         pendingTradeTargetCode={pendingTradeInfo?.boatCode ?? null}

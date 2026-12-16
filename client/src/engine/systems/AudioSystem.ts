@@ -159,12 +159,12 @@ const OPTIONAL_THUNDER_SAMPLE_URLS = [
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
-function setIosAudioSessionPlayback(): void {
+function setIosAudioSessionPlayAndRecord(): void {
   try {
     if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
       const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
-      if (session && session.type !== 'playback') {
-        session.type = 'playback';
+      if (session && session.type !== 'play-and-record') {
+        session.type = 'play-and-record';
       }
     }
   } catch {
@@ -264,7 +264,7 @@ export class AudioSystem {
       ...initialSettings,
     };
 
-    setIosAudioSessionPlayback();
+    setIosAudioSessionPlayAndRecord();
     this.prepareSilentHtmlAudio();
 
     // iOS Safari & Chrome (WKWebView) strictly require synchronous unlock inside touchend / click
@@ -718,14 +718,14 @@ export class AudioSystem {
 
   /**
    * Synchronous iOS WebKit (Safari & Chrome WKWebView) audio unlock:
-   * - Forces navigator.audioSession.type = 'playback' when supported
+   * - Forces navigator.audioSession.type = 'play-and-record' when supported (allows BOTH playback & mic capture!)
    * - Creates/resumes AudioContext synchronously whenever state !== 'running' (handles 'suspended' & 'interrupted')
    * - Plays a 1-sample silent AudioBuffer AND a silent <audio playsinline> base64 WAV to activate iOS media output
    */
   public unlockFromUserGesture(): void {
     if (this.disposed) return;
 
-    setIosAudioSessionPlayback();
+    setIosAudioSessionPlayAndRecord();
 
     if (!this.ctx) {
       this.initAudioGraph();
