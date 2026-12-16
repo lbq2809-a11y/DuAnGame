@@ -24,11 +24,11 @@ function formatMsgTime(ts: number): string {
 }
 
 /**
- * Compact Glassmorphism VHF Channel 16 Community Text Chat (Step 6C):
- * - Always visible at top-right right below Radar Sonar (z-30/z-40, never hidden behind DebugHUD)
- * - Collapsed by default into a `📻 Chat VHF [T]` chip + 2–3 recent messages fading after 8s
- * - Opens via [T] or click/tap; locks all ship keys while open (`Enter` sends, `Esc` closes)
- * - Gracefully explains how to connect when playing Offline
+ * Compact Glassmorphism VHF Channel 16 Community Text Chat:
+ * - Collapsed by default into a compact corner button below Sonar (icon-only pill on mobile)
+ * - Opens as a clean safe-area modal/drawer on mobile (`w-[92vw] max-w-md max-h-[85dvh] flex flex-col`)
+ *   and docked right-side panel on desktop
+ * - Locks all ship keys while open (`Enter` sends, `Esc` closes)
  */
 export function VhfChat({
   messages,
@@ -88,21 +88,22 @@ export function VhfChat({
     setCooldownUntil(now + 1500);
   };
 
-  // Show up to 3 messages received within the last 8 seconds when collapsed
-  const recentCollapsed = isOnline
-    ? messages.filter((m) => nowMs - m.timestamp < RECENT_FADE_MS).slice(-3)
-    : [];
+  // Show fading 2-3 line preview only on Desktop (on mobile keep sea view completely uncluttered!)
+  const recentCollapsed =
+    isOnline && !isCompactScreen
+      ? messages.filter((m) => nowMs - m.timestamp < RECENT_FADE_MS).slice(-3)
+      : [];
 
   const isSonarCompact = isCompactScreen || touchControlsActive;
   const collapsedTop = !sonarVisible
-    ? 'calc(2.75rem + var(--safe-top))'
+    ? 'calc(2.65rem + var(--safe-top))'
     : isSonarCompact
-      ? 'calc(12.8rem + var(--safe-top))'
+      ? 'calc(12.6rem + var(--safe-top))'
       : 'calc(18.6rem + var(--safe-top))';
 
   return (
     <>
-      {/* Collapsed Chip + Fading 2-3 Line Preview (Top-Right right below Radar Sonar, above DebugHUD/Canvas) */}
+      {/* Collapsed Corner Chip (compact icon pill on Mobile; labeled + fading preview on Desktop) */}
       {!isOpen && (
         <div
           style={{
@@ -119,13 +120,16 @@ export function VhfChat({
                 ? 'Mở Chat Bộ đàm VHF Kênh 16 (Phím T)'
                 : 'Chat Bộ đàm VHF (Đăng nhập Online để nhắn tin — Phím T)'
             }
-            className={`pointer-events-auto relative flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold shadow-lg backdrop-blur-md transition ${
+            className={`pointer-events-auto relative flex cursor-pointer items-center gap-1 rounded-xl border font-semibold shadow-lg backdrop-blur-md transition ${
+              isCompactScreen ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1 text-[11px]'
+            } ${
               isOnline
                 ? 'border-teal-400/45 bg-slate-950/78 text-teal-100 hover:border-teal-300/80 hover:bg-slate-900/92'
                 : 'border-white/15 bg-slate-950/70 text-slate-300 hover:border-teal-400/45 hover:text-teal-100'
             }`}
           >
-            <span>📻 Chat VHF</span>
+            <span>📻</span>
+            {!isCompactScreen && <span>Chat VHF</span>}
             {!isCompactScreen && !touchControlsActive && (
               <span className="font-mono text-[10px] text-slate-400">[T]</span>
             )}
@@ -165,7 +169,7 @@ export function VhfChat({
         </div>
       )}
 
-      {/* Expanded VHF Channel 16 Panel (centered overlay on compact mobile, docked right above speedometer on desktop) */}
+      {/* Expanded VHF Channel 16 Panel (safe-area drawer modal on mobile, docked right on desktop) */}
       {isOpen && (
         <div
           onKeyDown={(e) => {
@@ -185,21 +189,23 @@ export function VhfChat({
           }
           className={
             isCompactScreen
-              ? 'pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-2 backdrop-blur-xs'
+              ? 'safe-modal-backdrop pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs'
               : 'pointer-events-auto fixed z-40 w-80'
           }
         >
           <div
-            className={`flex flex-col overflow-hidden rounded-2xl border border-teal-400/45 bg-slate-950/94 text-slate-100 shadow-2xl backdrop-blur-md ${
-              isCompactScreen ? 'h-[82vh] w-full max-w-md' : 'h-64 w-full'
+            className={`flex flex-col overflow-hidden rounded-2xl border border-teal-400/45 bg-slate-950/95 text-slate-100 shadow-2xl backdrop-blur-md ${
+              isCompactScreen ? 'h-[78dvh] max-h-[85dvh] w-[92vw] max-w-md' : 'h-64 w-full'
             }`}
           >
-            {/* Header */}
-            <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-teal-950/50 px-3 py-2">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-teal-200">📻 Bộ đàm VHF Kênh 16</span>
+            {/* Sticky Header */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-teal-950/50 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-xs font-bold text-teal-200">
+                  📻 Bộ đàm VHF Kênh 16
+                </span>
                 <span
-                  className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
                     isOnline
                       ? 'bg-emerald-500/20 text-emerald-300'
                       : 'bg-slate-700/70 text-slate-300'
@@ -211,14 +217,15 @@ export function VhfChat({
               <button
                 type="button"
                 onClick={() => onToggleOpen(false)}
-                className="cursor-pointer rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:bg-white/15 hover:text-white"
+                aria-label="Đóng chat"
+                className="shrink-0 cursor-pointer rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-white/15 hover:text-white"
               >
-                Đóng [Esc]
+                ✕ <span className="hidden sm:inline">Đóng [Esc]</span>
               </button>
             </div>
 
             {!isOnline ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center">
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto p-4 text-center">
                 <div className="rounded-xl border border-amber-400/35 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-200">
                   Đăng nhập Online để dùng Chat VHF
                 </div>
@@ -289,10 +296,10 @@ export function VhfChat({
                   )}
                 </div>
 
-                {/* Input Form */}
+                {/* Sticky Input Form */}
                 <form
                   onSubmit={handleSubmit}
-                  className="flex shrink-0 items-center gap-1.5 border-t border-white/10 bg-slate-900/80 p-2"
+                  className="flex shrink-0 items-center gap-1.5 border-t border-white/10 bg-slate-900/85 p-2"
                 >
                   <input
                     ref={inputRef}
@@ -300,7 +307,7 @@ export function VhfChat({
                     maxLength={160}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
-                    placeholder="Nhắn tin qua kênh VHF 16... (Enter gửi)"
+                    placeholder="Nhắn tin qua VHF 16... (Enter gửi)"
                     className="min-w-0 flex-1 rounded-lg border border-white/15 bg-slate-950/90 px-2.5 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-teal-400"
                   />
                   <button

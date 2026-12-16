@@ -68,27 +68,31 @@ export function SettingsModal({
   }, [confirmReset]);
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-2 backdrop-blur-sm sm:p-4">
-      <div className="flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-sky-400/30 bg-slate-950/94 text-slate-100 shadow-2xl">
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-sky-950/40 px-4 py-3 sm:px-5 sm:py-3.5">
-          <div>
-            <div className="text-[10px] font-semibold tracking-wider text-sky-300 uppercase">
+    <div
+      className="safe-modal-backdrop pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm"
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      <div className="flex max-h-[85dvh] w-[92vw] max-w-md flex-col overflow-hidden rounded-2xl border border-sky-400/30 bg-slate-950/94 text-slate-100 shadow-2xl">
+        {/* Sticky Header */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-sky-950/40 px-3 py-2.5 md:px-5 md:py-3.5">
+          <div className="min-w-0">
+            <div className="text-[9px] font-semibold tracking-wider text-sky-300 uppercase md:text-[10px]">
               Ngư Dân Biển Đông
             </div>
-            <h2 className="text-base font-bold text-white">⚙️ Cài đặt trò chơi</h2>
+            <h2 className="truncate text-sm font-bold text-white md:text-base">⚙️ Cài đặt trò chơi</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-semibold text-slate-300 transition hover:bg-white/15 hover:text-white"
+            aria-label="Đóng"
+            className="shrink-0 cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-semibold text-slate-200 transition hover:bg-white/15 hover:text-white"
           >
-            Đóng [Esc]
+            ✕ <span className="hidden sm:inline">Đóng [Esc]</span>
           </button>
         </div>
 
-        {/* Body (smoothly scrollable on landscape phones) */}
-        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 text-xs sm:space-y-4 sm:p-5">
+        {/* Body (smoothly scrollable on portrait & landscape phones) */}
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-xs md:space-y-4 md:p-5">
           {/* 0. Cloud Captain Account Card */}
           <div className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-950/25 p-3">
             <div className="flex items-center justify-between gap-2">

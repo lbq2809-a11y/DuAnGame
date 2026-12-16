@@ -153,7 +153,6 @@ export class GameEngine {
   private chaseIdleSeconds = 0;
   private readonly activeCanvasPointers = new Map<number, { x: number; y: number }>();
   private lastPinchDistance: number | null = null;
-  private isCssRotated = false;
   private cameraShakeTimer = 0;
   private cameraShakeStrength = 0;
   private prevBoatX = 0;
@@ -572,14 +571,10 @@ export class GameEngine {
     }
 
     if (this.activeCanvasPointers.size === 1) {
-      const rawDx = e.clientX - this.chaseLastPointerX;
-      const rawDy = e.clientY - this.chaseLastPointerY;
+      const dx = e.clientX - this.chaseLastPointerX;
+      const dy = e.clientY - this.chaseLastPointerY;
       this.chaseLastPointerX = e.clientX;
       this.chaseLastPointerY = e.clientY;
-
-      // Remap drag delta 90° CW when viewport is CSS-rotated into Auto-Landscape on iOS/portrait mobile
-      const dx = this.isCssRotated ? rawDy : rawDx;
-      const dy = this.isCssRotated ? -rawDx : rawDy;
 
       this.chaseYawOffset = wrapAngleRad(this.chaseYawOffset - dx * 0.0055);
       this.chasePitch = THREE.MathUtils.clamp(this.chasePitch + dy * 0.0042, 0.09, 1.12);
@@ -875,13 +870,6 @@ export class GameEngine {
   public unlockAudio(): void {
     if (this.disposed) return;
     this.audioSystem.unlockFromUserGesture();
-  }
-
-  /** Syncs CSS 90° Auto-Landscape rotation flag & immediately updates renderer/camera aspect. */
-  public setCssRotated(rotated: boolean): void {
-    if (this.disposed) return;
-    this.isCssRotated = rotated;
-    this.handleResize();
   }
 
   private applyAllUpgrades(): void {

@@ -42,7 +42,7 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-2 backdrop-blur-sm sm:p-4"
+      className="safe-modal-backdrop pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm"
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.code === 'Escape') {
@@ -51,52 +51,56 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
         }
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-amber-400/35 bg-slate-950/94 text-slate-100 shadow-2xl">
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-gradient-to-r from-amber-950/55 to-sky-950/45 px-4 py-3 sm:px-5">
-          <div>
-            <div className="text-[10px] font-bold tracking-wider text-amber-300 uppercase">
+      <div className="flex max-h-[85dvh] w-[92vw] max-w-md flex-col overflow-hidden rounded-2xl border border-amber-400/35 bg-slate-950/94 text-slate-100 shadow-2xl md:max-w-lg">
+        {/* Sticky Header */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-r from-amber-950/55 to-sky-950/45 px-3 py-2.5 md:px-5 md:py-3">
+          <div className="min-w-0">
+            <div className="text-[9px] font-bold tracking-wider text-amber-300 uppercase md:text-[10px]">
               Ngư Trường Lạch Quèn
             </div>
-            <h2 className="text-base font-black text-white">🏆 Bảng Xếp Hạng Ngư Dân</h2>
+            <h2 className="truncate text-sm font-black text-white md:text-base">
+              🏆 Bảng Xếp Hạng Ngư Dân
+            </h2>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => void loadData(tab)}
               disabled={loading}
-              className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-semibold text-slate-300 transition hover:bg-white/15 hover:text-white disabled:opacity-50"
+              aria-label="Làm mới"
+              className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs font-semibold text-slate-200 transition hover:bg-white/15 hover:text-white disabled:opacity-50"
             >
-              ↻ Làm mới
+              ↻ <span className="hidden sm:inline">Làm mới</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-semibold text-slate-300 transition hover:bg-white/15 hover:text-white"
+              aria-label="Đóng"
+              className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-semibold text-slate-200 transition hover:bg-white/15 hover:text-white"
             >
-              Đóng [B]
+              ✕ <span className="hidden sm:inline">Đóng [B]</span>
             </button>
           </div>
         </div>
 
         {/* Tab Selector */}
-        <div className="shrink-0 border-b border-white/10 bg-slate-900/60 px-4 py-2 sm:px-5">
+        <div className="shrink-0 border-b border-white/10 bg-slate-900/60 px-3 py-1.5 md:px-5 md:py-2">
           <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-slate-950/75 p-1">
             <button
               type="button"
               onClick={() => setTab('money')}
-              className={`cursor-pointer rounded-lg py-1.5 text-xs font-bold transition ${
+              className={`cursor-pointer rounded-lg py-1.5 text-[11px] font-bold transition md:text-xs ${
                 tab === 'money'
                   ? 'bg-amber-500/25 text-amber-200 shadow-inner'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              💰 Đại gia biển cả (VNĐ)
+              💰 Đại gia (VNĐ)
             </button>
             <button
               type="button"
               onClick={() => setTab('catch')}
-              className={`cursor-pointer rounded-lg py-1.5 text-xs font-bold transition ${
+              className={`cursor-pointer rounded-lg py-1.5 text-[11px] font-bold transition md:text-xs ${
                 tab === 'catch'
                   ? 'bg-teal-500/25 text-teal-200 shadow-inner'
                   : 'text-slate-400 hover:text-white'
@@ -108,7 +112,7 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
         </div>
 
         {/* Scrollable Top 10 List */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-3 text-xs sm:p-4">
+        <div className="min-h-0 flex-1 overflow-y-auto p-2.5 text-xs md:p-4">
           {loading ? (
             <div className="py-10 text-center text-slate-400">Đang tải Bảng xếp hạng...</div>
           ) : errorMsg ? (

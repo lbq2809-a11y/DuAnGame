@@ -37,6 +37,14 @@ export interface HealthCheckResult {
   redis?: string;
 }
 
+export type ServerWakeStatus = 'waking' | 'online' | 'offline';
+
+export interface ServerWakeProgress {
+  attempt: number;
+  elapsedSec: number;
+  maxSec: number;
+}
+
 export type ApiResult<T> =
   | { ok: true; data: T }
   | { ok: false; status: number; error: string; networkError?: boolean };
@@ -136,7 +144,7 @@ function extractErrorMessage(json: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function checkServerHealth(timeoutMs = 2200): Promise<HealthCheckResult> {
+export async function checkServerHealth(timeoutMs = 3800): Promise<HealthCheckResult> {
   const res = await fetchJsonWithTimeout(`${getApiBaseUrl()}/api/health`, { method: 'GET' }, timeoutMs);
   if (res.ok && res.json && typeof res.json === 'object') {
     const body = res.json as Record<string, unknown>;
@@ -147,6 +155,75 @@ export async function checkServerHealth(timeoutMs = 2200): Promise<HealthCheckRe
     };
   }
   return { online: false };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve(false);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Render Free-Tier Cold-Start resilient health check:
+ * Polls `/api/health` every `retryIntervalMs` (4s) up to `maxDurationMs` (60s)
+ * before declaring the Cloud server Offline. Resolves immediately once healthy.
+ */
+export async function waitForServerHealth(options?: {
+  retryIntervalMs?: number;
+  maxDurationMs?: number;
+  attemptTimeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: ServerWakeProgress) => void;
+}): Promise<HealthCheckResult & { aborted?: boolean }> {
+  const retryIntervalMs = options?.retryIntervalMs ?? 4_000;
+  const maxDurationMs = options?.maxDurationMs ?? 60_000;
+  const attemptTimeoutMs = options?.attemptTimeoutMs ?? 3_800;
+  const maxSec = Math.round(maxDurationMs / 1000);
+  const signal = options?.signal;
+  const startMs = Date.now();
+  let attempt = 0;
+
+  while (true) {
+    if (signal?.aborted) {
+      return { online: false, aborted: true };
+    }
+
+    attempt += 1;
+    const elapsedBefore = Math.min(maxSec, Math.floor((Date.now() - startMs) / 1000));
+    options?.onProgress?.({ attempt, elapsedSec: elapsedBefore, maxSec });
+
+    const probeStart = Date.now();
+    const res = await checkServerHealth(attemptTimeoutMs);
+    if (signal?.aborted) {
+      return { online: false, aborted: true };
+    }
+    if (res.online) {
+      return res;
+    }
+
+    const totalElapsed = Date.now() - startMs;
+    if (totalElapsed >= maxDurationMs) {
+      options?.onProgress?.({ attempt, elapsedSec: maxSec, maxSec });
+      return { online: false };
+    }
+
+    // Pace retries cleanly to every ~4 seconds (accounting for probe duration)
+    const probeSpent = Date.now() - probeStart;
+    const waitMs = Math.min(Math.max(400, retryIntervalMs - probeSpent), maxDurationMs - totalElapsed);
+    const continued = await sleepAbortable(waitMs, signal);
+    if (!continued) {
+      return { online: false, aborted: true };
+    }
+  }
 }
 
 export async function registerAccount(payload: {
@@ -162,14 +239,14 @@ export async function registerAccount(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     },
-    6000,
+    12000,
   );
   if (res.networkError) {
     return {
       ok: false,
       status: 0,
       networkError: true,
-      error: 'Không kết nối được máy chủ. Bạn có thể chọn Chơi Offline!',
+      error: 'Không kết nối được máy chủ Cloud. Máy chủ có thể đang khởi động — vui lòng thử lại sau vài giây hoặc chọn Chơi Offline!',
     };
   }
   if (!res.ok) {
@@ -197,14 +274,14 @@ export async function loginAccount(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     },
-    6000,
+    12000,
   );
   if (res.networkError) {
     return {
       ok: false,
       status: 0,
       networkError: true,
-      error: 'Không kết nối được máy chủ. Bạn có thể chọn Chơi Offline!',
+      error: 'Không kết nối được máy chủ Cloud. Máy chủ có thể đang khởi động — vui lòng thử lại sau vài giây hoặc chọn Chơi Offline!',
     };
   }
   if (!res.ok) {

@@ -99,17 +99,17 @@ export function TradeModal({
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-2 backdrop-blur-sm sm:p-4"
+      className="safe-modal-backdrop pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm"
       onKeyDown={(e) => e.stopPropagation()}
     >
-      <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-teal-400/40 bg-slate-950/95 text-slate-100 shadow-2xl">
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-gradient-to-r from-teal-950/75 to-sky-950/60 px-4 py-2.5 sm:px-5">
-          <div>
-            <div className="text-[10px] font-bold tracking-wider text-teal-300 uppercase">
+      <div className="flex max-h-[85dvh] w-[92vw] max-w-2xl flex-col overflow-hidden rounded-2xl border border-teal-400/40 bg-slate-950/95 text-slate-100 shadow-2xl">
+        {/* Sticky Header */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-r from-teal-950/75 to-sky-950/60 px-3 py-2 md:px-5 md:py-2.5">
+          <div className="min-w-0">
+            <div className="text-[9px] font-bold tracking-wider text-teal-300 uppercase md:text-[10px]">
               Trao Đổi Áp Mạn Ngoài Khơi
             </div>
-            <h2 className="text-sm font-black text-white sm:text-base">
+            <h2 className="truncate text-xs font-black text-white md:text-base">
               🤝 {myBoatCode} ↔ {partnerBoatCode}
             </h2>
           </div>
@@ -117,14 +117,14 @@ export function TradeModal({
             type="button"
             onClick={onCancel}
             disabled={session.committing}
-            className="cursor-pointer rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30 disabled:opacity-50"
+            className="shrink-0 cursor-pointer rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30 disabled:opacity-50"
           >
-            ✕ Hủy
+            ✕ <span className="hidden sm:inline">Hủy</span>
           </button>
         </div>
 
         {/* Scrollable 2-Column Body */}
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-xs sm:p-4">
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5 text-xs md:space-y-3 md:p-4">
           {errorMessage && (
             <div className="rounded-xl border border-rose-400/75 bg-rose-950/85 px-3 py-2 text-xs font-semibold text-rose-100 shadow-lg">
               ⚠️ {errorMessage}
@@ -381,8 +381,8 @@ export function TradeModal({
           </div>
         </div>
 
-        {/* Footer Action Buttons */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-950/90 px-4 py-2.5 sm:px-5">
+        {/* Sticky Footer Action Buttons */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t border-white/10 bg-slate-950/90 px-3 py-2 md:gap-2 md:px-5 md:py-2.5">
           <div className="text-[11px] text-slate-400">
             {session.committing
               ? '⏳ Đang ghi giao dịch nguyên tử lên máy chủ...'

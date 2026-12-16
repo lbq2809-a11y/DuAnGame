@@ -51,7 +51,7 @@ interface MaritimeHUDProps {
   showKeyHints: boolean;
   touchControlsActive: boolean;
   isCompactScreen: boolean;
-  isCssRotated: boolean;
+  isPortraitMobile: boolean;
   onToggleKeyHints: () => void;
   onToggleCamera: () => void;
   onToggleFishingLights: () => void;
@@ -190,7 +190,7 @@ export function MaritimeHUD({
   showKeyHints,
   touchControlsActive,
   isCompactScreen,
-  isCssRotated,
+  isPortraitMobile,
   onToggleKeyHints,
   onToggleCamera,
   onToggleFishingLights,
@@ -348,14 +348,18 @@ export function MaritimeHUD({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 select-none">
-      {/* TOP-CENTER: Maritime Compass Strip + In-Game Clock + Weather Pill (slim 1-line on mobile) */}
+      {/* TOP-CENTER: Maritime Compass Strip + In-Game Clock + Weather Pill (drops cleanly below toolbar on narrow portrait) */}
       <div
-        style={{ top: 'calc(0.5rem + var(--safe-top))' }}
+        style={{
+          top: isPortraitMobile
+            ? 'calc(3.05rem + var(--safe-top))'
+            : 'calc(0.5rem + var(--safe-top))',
+        }}
         className="fixed left-1/2 flex -translate-x-1/2 flex-col items-center gap-1 sm:gap-2"
       >
         <div
           className={`rounded-xl border border-white/15 bg-slate-950/68 text-slate-100 shadow-xl backdrop-blur-md ${
-            isCompactScreen ? 'w-60 px-2 py-1' : 'w-[27.5rem] px-3 py-2'
+            isCompactScreen ? 'w-[min(92vw,16.5rem)] px-2 py-1' : 'w-[27.5rem] px-3 py-2'
           }`}
         >
           <div className="flex items-center justify-between gap-1 pb-0.5">
@@ -586,7 +590,7 @@ export function MaritimeHUD({
         <div className="pointer-events-auto flex flex-col items-center gap-1.5">
           {/* Live VHF Channel 16 Rescue Progress & Optional Fast-Forward Bar */}
           {rescue.active && (
-            <div className="w-96 rounded-xl border border-orange-400/70 bg-slate-950/90 px-4 py-2.5 text-slate-100 shadow-2xl backdrop-blur-md">
+            <div className="w-[min(92vw,24rem)] rounded-xl border border-orange-400/70 bg-slate-950/90 px-3 py-2 text-slate-100 shadow-2xl backdrop-blur-md sm:px-4 sm:py-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-orange-300">
                   <span className="h-2.5 w-2.5 animate-ping rounded-full bg-orange-400" />
@@ -616,7 +620,7 @@ export function MaritimeHUD({
 
           {/* VHF Channel 16 Dispatch Card (auto-opens when out of Diesel, or toggled manually via VHF 16) */}
           {!port.isDocked && !rescue.active && (economy.fuelOut || vhfOpen) && (
-            <div className="w-96 rounded-2xl border border-orange-400/65 bg-slate-950/92 p-3.5 text-slate-100 shadow-2xl backdrop-blur-md">
+            <div className="max-h-[70dvh] w-[min(92vw,24rem)] overflow-y-auto rounded-2xl border border-orange-400/65 bg-slate-950/94 p-3 text-slate-100 shadow-2xl backdrop-blur-md sm:p-3.5">
               <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
                 <div>
                   <div className="text-xs font-bold text-orange-300">
@@ -805,7 +809,7 @@ export function MaritimeHUD({
             )}
 
             {purseSeine.phase === 'DEPLOYING' && (
-              <div className="w-80 space-y-1.5">
+              <div className="w-[min(86vw,20rem)] space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                   <span className="font-semibold text-amber-300">
                     Đã thả: {Math.round(purseSeine.deployedMeters)}m / {purseSeine.maxMeters}m
@@ -856,7 +860,7 @@ export function MaritimeHUD({
             )}
 
             {(purseSeine.phase === 'CLOSING' || purseSeine.phase === 'HAULING') && (
-              <div className="w-72 space-y-1.5">
+              <div className="w-[min(86vw,18rem)] space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-sky-300">
                     {purseSeine.phase === 'CLOSING'
@@ -888,14 +892,18 @@ export function MaritimeHUD({
           bottom: 'calc(0.5rem + var(--safe-bottom))',
           left: 'calc(0.5rem + var(--safe-left))',
         }}
-        className="fixed flex max-w-[44%] flex-col items-start gap-1 sm:max-w-none sm:gap-2"
+        className={`fixed flex flex-col items-start gap-1 sm:gap-2 ${
+          isPortraitMobile ? 'max-w-[50vw]' : 'max-w-[46vw] sm:max-w-none'
+        }`}
       >
         {/* Compact Glassmorphism Survival Resources Bar (Money, Diesel, Ice, Hull) */}
         <div
           className={`pointer-events-auto rounded-xl border border-white/15 bg-slate-950/75 text-slate-200 shadow-xl backdrop-blur-md ${
-            touchControlsActive || isCompactScreen
-              ? 'w-52 px-2 py-1 text-[10px]'
-              : 'w-80 px-3 py-2 text-[11px]'
+            isPortraitMobile
+              ? 'w-[46vw] max-w-44 px-2 py-1 text-[9px]'
+              : touchControlsActive || isCompactScreen
+                ? 'w-52 px-2 py-1 text-[10px]'
+                : 'w-80 px-3 py-2 text-[11px]'
           }`}
         >
           <div className="mb-1.5 flex items-center justify-between border-b border-white/10 pb-1">
@@ -1381,7 +1389,7 @@ export function MaritimeHUD({
           voiceTransmitting={voiceTransmitting}
           voiceSpeakerMuted={voiceSpeakerMuted}
           nearbyTradeBoat={nearbyTradeBoat}
-          isCssRotated={isCssRotated}
+          isPortraitMobile={isPortraitMobile}
           onSetThrottleLevel={onSetThrottleLevel}
           onSetTouchRudder={onSetTouchRudder}
           onToggleFishingLights={onToggleFishingLights}

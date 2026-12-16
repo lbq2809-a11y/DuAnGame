@@ -143,68 +143,68 @@ export function PortOverlay({
   const repairFullCost = Math.round(missingHullPct * economy.repairPricePerPct);
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-2 backdrop-blur-sm sm:p-4">
-      <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-sky-400/30 bg-slate-950/94 text-slate-100 shadow-2xl">
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-sky-950/45 px-4 py-2.5 sm:px-5 sm:py-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold tracking-wider text-sky-300 uppercase">
-              <span>⚓ Đã cập bến an toàn</span>
-              <span className="text-white/25">·</span>
-              <span className="font-mono text-[10px] font-normal tracking-normal text-slate-300 normal-case tabular-nums">
+    <div className="safe-modal-backdrop pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm">
+      <div className="flex max-h-[85dvh] w-[92vw] max-w-2xl flex-col overflow-hidden rounded-2xl border border-sky-400/30 bg-slate-950/95 text-slate-100 shadow-2xl">
+        {/* Sticky Header */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-sky-950/45 px-3 py-2 md:px-5 md:py-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] font-semibold tracking-wider text-sky-300 uppercase md:text-[11px]">
+              <span>⚓ Đã cập bến</span>
+              <span className="hidden text-white/25 sm:inline">·</span>
+              <span className="hidden font-mono text-[10px] font-normal tracking-normal text-slate-300 normal-case tabular-nums sm:inline">
                 {stats.totalHauls} mẻ · {stats.totalFishCaughtKg.toLocaleString('vi-VN')} kg cá ·
                 Doanh thu {formatVnd(stats.totalMoneyEarnedVnd)}
               </span>
             </div>
-            <h2 className="text-lg font-bold text-white">{portName}</h2>
+            <h2 className="truncate text-sm font-bold text-white md:text-lg">{portName}</h2>
           </div>
           <button
             type="button"
             onClick={onUndock}
-            className="shrink-0 cursor-pointer rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-400/60 hover:bg-sky-500/25 hover:text-white"
+            className="shrink-0 cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-100 transition hover:border-sky-400/60 hover:bg-sky-500/25 hover:text-white md:px-3 md:text-xs"
           >
-            Rời cảng [E]
+            ✕ Rời cảng <span className="hidden sm:inline">[E]</span>
           </button>
         </div>
 
-        {/* Always-Visible Summary Strip: Money, Hold, Fuel, Ice, Hull (Responsive 2-col -> 5-col) */}
-        <div className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-white/10 bg-slate-900/80 px-4 py-2 text-[11px] sm:grid-cols-5 sm:gap-2 sm:px-5 sm:py-2.5">
-          <div className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 py-1.5">
-            <div className="text-[10px] text-amber-200/80">Tiền hiện có</div>
-            <div className="font-mono text-xs font-bold text-amber-300 tabular-nums">
+        {/* Compact Summary Strip: Money, Hold, Fuel, Ice, Hull */}
+        <div className="grid shrink-0 grid-cols-3 gap-1 border-b border-white/10 bg-slate-900/80 px-2.5 py-1.5 text-[10px] sm:grid-cols-5 sm:gap-2 sm:px-5 sm:py-2 sm:text-[11px]">
+          <div className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-2 py-1 sm:px-2.5 sm:py-1.5">
+            <div className="text-[9px] text-amber-200/80 sm:text-[10px]">Tiền hiện có</div>
+            <div className="truncate font-mono text-[11px] font-bold text-amber-300 tabular-nums sm:text-xs">
               {formatVnd(economy.moneyVnd)}
             </div>
           </div>
-          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-400">Hầm cá</div>
-            <div className="font-mono text-xs font-bold text-teal-300 tabular-nums">
-              {hold.usedKg.toLocaleString('vi-VN')} / {hold.capacityKg.toLocaleString('vi-VN')} kg
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 sm:px-2.5 sm:py-1.5">
+            <div className="text-[9px] text-slate-400 sm:text-[10px]">Hầm cá</div>
+            <div className="truncate font-mono text-[11px] font-bold text-teal-300 tabular-nums sm:text-xs">
+              {hold.usedKg.toLocaleString('vi-VN')}/{hold.capacityKg.toLocaleString('vi-VN')}kg
             </div>
           </div>
-          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-400">Dầu Diesel</div>
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 sm:px-2.5 sm:py-1.5">
+            <div className="text-[9px] text-slate-400 sm:text-[10px]">Dầu Diesel</div>
             <div
-              className={`font-mono text-xs font-bold tabular-nums ${
+              className={`truncate font-mono text-[11px] font-bold tabular-nums sm:text-xs ${
                 fuelPct < 20 ? 'text-rose-400' : fuelPct < 40 ? 'text-amber-300' : 'text-sky-300'
               }`}
             >
-              {Math.round(economy.fuelLiters)} / {economy.maxFuelLiters} L
+              {Math.round(economy.fuelLiters)}/{economy.maxFuelLiters}L
             </div>
           </div>
-          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-400">Đá lạnh</div>
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 sm:px-2.5 sm:py-1.5">
+            <div className="text-[9px] text-slate-400 sm:text-[10px]">Đá lạnh</div>
             <div
-              className={`font-mono text-xs font-bold tabular-nums ${
+              className={`truncate font-mono text-[11px] font-bold tabular-nums sm:text-xs ${
                 icePct < 15 ? 'text-rose-400' : 'text-cyan-300'
               }`}
             >
-              {Math.round(economy.iceKg)} / {economy.maxIceKg} kg
+              {Math.round(economy.iceKg)}/{economy.maxIceKg}kg
             </div>
           </div>
-          <div className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-400">Độ bền vỏ</div>
+          <div className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 sm:px-2.5 sm:py-1.5">
+            <div className="text-[9px] text-slate-400 sm:text-[10px]">Độ bền vỏ</div>
             <div
-              className={`font-mono text-xs font-bold tabular-nums ${
+              className={`font-mono text-[11px] font-bold tabular-nums sm:text-xs ${
                 hullPctRounded < 35
                   ? 'text-rose-400'
                   : hullPctRounded < 70
@@ -218,11 +218,11 @@ export function PortOverlay({
         </div>
 
         {/* 3 Stage-3 Tabs */}
-        <div className="grid shrink-0 grid-cols-3 border-b border-white/10 bg-slate-900/60 text-xs font-semibold">
+        <div className="grid shrink-0 grid-cols-3 border-b border-white/10 bg-slate-900/60 text-[11px] font-semibold md:text-xs">
           <button
             type="button"
             onClick={() => setActiveTab('market')}
-            className={`cursor-pointer border-b-2 py-2.5 transition ${
+            className={`cursor-pointer border-b-2 py-2 transition md:py-2.5 ${
               activeTab === 'market'
                 ? 'border-sky-400 bg-sky-500/10 text-sky-200'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -233,18 +233,18 @@ export function PortOverlay({
           <button
             type="button"
             onClick={() => setActiveTab('supplies')}
-            className={`cursor-pointer border-b-2 py-2.5 transition ${
+            className={`cursor-pointer border-b-2 py-2 transition md:py-2.5 ${
               activeTab === 'supplies'
                 ? 'border-amber-400 bg-amber-500/10 text-amber-200'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            Tiếp tế &amp; Sửa tàu
+            Tiếp tế &amp; Sửa
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('upgrades')}
-            className={`cursor-pointer border-b-2 py-2.5 transition ${
+            className={`cursor-pointer border-b-2 py-2 transition md:py-2.5 ${
               activeTab === 'upgrades'
                 ? 'border-emerald-400 bg-emerald-500/10 text-emerald-200'
                 : 'border-transparent text-slate-400 hover:text-slate-200'

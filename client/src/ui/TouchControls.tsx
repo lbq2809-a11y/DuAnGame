@@ -18,7 +18,7 @@ interface TouchControlsProps {
   voiceTransmitting: boolean;
   voiceSpeakerMuted: boolean;
   nearbyTradeBoat: NearbyTradeCandidate | null;
-  isCssRotated?: boolean;
+  isPortraitMobile?: boolean;
   onSetThrottleLevel: (notchIndex: number) => void;
   onSetTouchRudder: (dir: -1 | 0 | 1) => void;
   onToggleFishingLights: () => void;
@@ -56,7 +56,7 @@ export function TouchControls({
   voiceTransmitting,
   voiceSpeakerMuted,
   nearbyTradeBoat,
-  isCssRotated = false,
+  isPortraitMobile = false,
   onSetThrottleLevel,
   onSetTouchRudder,
   onToggleFishingLights,
@@ -84,14 +84,11 @@ export function TouchControls({
     }
   }
 
-  const pickTelegraphFromPointer = (clientX: number, clientY: number) => {
+  const pickTelegraphFromPointer = (clientY: number) => {
     const el = telegraphRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    // Under 90° CW CSS rotation, visual top (HẾT GA) sits at physical rect.right & bottom (LÙI) at rect.left!
-    const rel = isCssRotated
-      ? Math.max(0, Math.min(0.999, (rect.right - clientX) / Math.max(rect.width, 1)))
-      : Math.max(0, Math.min(0.999, (clientY - rect.top) / Math.max(rect.height, 1)));
+    const rel = Math.max(0, Math.min(0.999, (clientY - rect.top) / Math.max(rect.height, 1)));
     const rowIdx = Math.floor(rel * VERTICAL_TELEGRAPH.length);
     const chosen = VERTICAL_TELEGRAPH[rowIdx];
     if (chosen) {
@@ -129,7 +126,7 @@ export function TouchControls({
       {/* LEFT EDGE: Compact Vertical 5-Notch Marine Telegraph (respects iPhone safe-area-inset-left) */}
       <div
         style={{ left: 'calc(0.5rem + var(--safe-left))' }}
-        className="fixed top-[42%] -translate-y-1/2"
+        className={`fixed -translate-y-1/2 ${isPortraitMobile ? 'top-[54%]' : 'top-[46%]'}`}
       >
         <div
           ref={telegraphRef}
@@ -141,12 +138,12 @@ export function TouchControls({
               // Ignore synthetic pointer
             }
             setDraggingTelegraph(true);
-            pickTelegraphFromPointer(e.clientX, e.clientY);
+            pickTelegraphFromPointer(e.clientY);
           }}
           onPointerMove={(e) => {
             if (!draggingTelegraph) return;
             e.stopPropagation();
-            pickTelegraphFromPointer(e.clientX, e.clientY);
+            pickTelegraphFromPointer(e.clientY);
           }}
           onPointerUp={(e) => {
             e.stopPropagation();
@@ -355,20 +352,22 @@ export function TouchControls({
         </div>
 
         {/* Large Left / Right Steering Rudder Pads */}
-        <div className="pointer-events-auto flex items-center gap-2.5">
+        <div className="pointer-events-auto flex items-center gap-2">
           <button
             type="button"
             onPointerDown={(e) => startRudder(-1, e)}
             onPointerUp={stopRudder}
             onPointerCancel={stopRudder}
             style={{ touchAction: 'none' }}
-            className={`flex h-14 w-16 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 font-bold shadow-2xl backdrop-blur-md transition ${
+            className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 font-bold shadow-2xl backdrop-blur-md transition ${
+              isPortraitMobile ? 'h-12 w-14' : 'h-14 w-16'
+            } ${
               activeRudderBtn === -1
                 ? 'scale-95 border-rose-300 bg-rose-500/80 text-white'
                 : 'border-white/20 bg-slate-950/78 text-slate-100'
             }`}
           >
-            <span className="text-lg leading-none">◀</span>
+            <span className="text-base leading-none sm:text-lg">◀</span>
             <span className="text-[9px] tracking-wider uppercase">TRÁI</span>
           </button>
 
@@ -378,13 +377,15 @@ export function TouchControls({
             onPointerUp={stopRudder}
             onPointerCancel={stopRudder}
             style={{ touchAction: 'none' }}
-            className={`flex h-14 w-16 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 font-bold shadow-2xl backdrop-blur-md transition ${
+            className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 font-bold shadow-2xl backdrop-blur-md transition ${
+              isPortraitMobile ? 'h-12 w-14' : 'h-14 w-16'
+            } ${
               activeRudderBtn === 1
                 ? 'scale-95 border-emerald-300 bg-emerald-500/80 text-slate-950'
                 : 'border-white/20 bg-slate-950/78 text-slate-100'
             }`}
           >
-            <span className="text-lg leading-none">▶</span>
+            <span className="text-base leading-none sm:text-lg">▶</span>
             <span className="text-[9px] tracking-wider uppercase">PHẢI</span>
           </button>
         </div>

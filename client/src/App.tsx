@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameEngine } from './engine/core/GameEngine';
 import { loadAudioSettings } from './engine/systems/AudioSystem';
 import type { PlayerSaveData } from './engine/systems/SaveSystem';
 import {
-  checkServerHealth,
   clearStoredAuthSession,
   economyRefill,
   economySellFish,
@@ -15,7 +14,9 @@ import {
   pushCloudSave,
   resetCloudSave,
   saveStoredAuthSession,
+  waitForServerHealth,
   type AuthPayload,
+  type ServerWakeStatus,
   type StoredAuthSession,
 } from './network/ApiClient';
 import { MultiplayerClient } from './network/MultiplayerClient';
@@ -214,7 +215,12 @@ export function App() {
 
   const [environment, setEnvironment] = useState<EnvironmentState>(INITIAL_ENVIRONMENT);
   const [showBuoyancyDebug, setShowBuoyancyDebug] = useState<boolean>(false);
-  const [sonarVisible, setSonarVisible] = useState<boolean>(true);
+  // Collapse secondary Sonar panel by default on mobile so full sea view remains clear
+  const [sonarVisible, setSonarVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return !detectTouchDevice() && window.innerWidth >= 768;
+  });
+  const [portraitHintDismissed, setPortraitHintDismissed] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [showFpsCounter, setShowFpsCounter] = useState<boolean>(true);
   const [showKeyHints, setShowKeyHints] = useState<boolean>(true);
@@ -241,8 +247,10 @@ export function App() {
   const authSessionRef = useRef<StoredAuthSession | null>(authSession);
   authSessionRef.current = authSession;
 
-  const [serverOnline, setServerOnline] = useState<boolean>(false);
-  const [checkingServer, setCheckingServer] = useState<boolean>(true);
+  const [serverWakeStatus, setServerWakeStatus] = useState<ServerWakeStatus>('waking');
+  const [wakeElapsedSec, setWakeElapsedSec] = useState<number>(0);
+  const serverOnline = serverWakeStatus === 'online';
+  const healthAbortRef = useRef<AbortController | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(() => !loadStoredAuthSession());
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>(() =>
     loadStoredAuthSession() ? 'syncing' : 'offline',
@@ -299,10 +307,28 @@ export function App() {
   const cloudThrottleTimerRef = useRef<number | null>(null);
 
   const refreshServerHealth = useCallback(async () => {
-    setCheckingServer(true);
-    const res = await checkServerHealth(2200);
-    setServerOnline(res.online);
-    setCheckingServer(false);
+    // Cancel any in-flight wake-up polling loop before starting a fresh 60s retry cycle
+    if (healthAbortRef.current) {
+      healthAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    healthAbortRef.current = controller;
+
+    setServerWakeStatus('waking');
+    setWakeElapsedSec(0);
+
+    const res = await waitForServerHealth({
+      retryIntervalMs: 4_000,
+      maxDurationMs: 60_000,
+      attemptTimeoutMs: 3_800,
+      signal: controller.signal,
+      onProgress: (p) => {
+        setWakeElapsedSec(p.elapsedSec);
+      },
+    });
+
+    if (res.aborted) return false;
+    setServerWakeStatus(res.online ? 'online' : 'offline');
     return res.online;
   }, []);
 
@@ -313,7 +339,7 @@ export function App() {
     setCloudSyncState('syncing');
     const res = await pushCloudSave(session.token, saveData);
     if (res.ok) {
-      setServerOnline(true);
+      setServerWakeStatus('online');
       setCloudSyncState('synced');
       return;
     }
@@ -333,7 +359,7 @@ export function App() {
 
     setCloudSyncState('error');
     if (res.networkError) {
-      setServerOnline(false);
+      setServerWakeStatus('offline');
     }
   }, []);
 
@@ -387,6 +413,10 @@ export function App() {
         window.clearTimeout(tradeToastTimerRef.current);
         tradeToastTimerRef.current = null;
       }
+      if (healthAbortRef.current) {
+        healthAbortRef.current.abort();
+        healthAbortRef.current = null;
+      }
     };
   }, []);
 
@@ -407,20 +437,12 @@ export function App() {
     };
   }, []);
 
-  // Tier-2 CSS Auto-Landscape Fallback: if mobile/touch device is still in portrait, rotate #game-viewport 90° CW!
-  const isCssRotated =
-    (viewport.isTouch || viewport.width <= 900) && viewport.height > viewport.width;
-  const logicalWidth = isCssRotated ? viewport.height : viewport.width;
-  const logicalHeight = isCssRotated ? viewport.width : viewport.height;
-
+  // Native responsive layout (NO forced CSS rotate(90deg) — works cleanly on iOS Safari, Android Chrome & in-app browsers)
+  const isPortraitMobile =
+    (viewport.isTouch || viewport.width < 768) && viewport.height > viewport.width;
   const touchControlsActive =
     touchControlMode === 'on' || (touchControlMode === 'auto' && viewport.isTouch);
-  const isCompactScreen = logicalWidth <= 900 || logicalHeight <= 500;
-
-  // Keep GameEngine camera aspect & 90° touch drag remapping synced whenever rotation toggles
-  useEffect(() => {
-    engineRef.current?.setCssRotated(isCssRotated);
-  }, [isCssRotated, viewport.width, viewport.height]);
+  const isCompactScreen = viewport.width < 768 || viewport.height < 500;
 
   // Sync chat open state directly to BoatController to lock ALL ship keys while VHF Chat is open
   useEffect(() => {
@@ -527,6 +549,7 @@ export function App() {
       },
     });
     engineRef.current = engine;
+    engine.setSonarVisible(!detectTouchDevice() && window.innerWidth >= 768);
     setEngineReady(true);
     setAudioSettings(engine.getAudioSettings());
 
@@ -611,7 +634,7 @@ export function App() {
           remoteCount: status === 'connected' ? prev.remoteCount : 0,
         }));
         if (status === 'connected') {
-          setServerOnline(true);
+          setServerWakeStatus('online');
         } else {
           voiceChatRef.current?.disconnectAllPeers();
           setIncomingTradeInvite(null);
@@ -1072,7 +1095,7 @@ export function App() {
     saveStoredAuthSession(nextSession);
     authSessionRef.current = nextSession;
     setAuthSession(nextSession);
-    setServerOnline(true);
+    setServerWakeStatus('online');
     setAuthModalOpen(false);
 
     const engine = engineRef.current;
@@ -1230,31 +1253,20 @@ export function App() {
     }
   }, []);
 
-  const requestLandscapeAndFullscreen = useCallback(async () => {
+  const requestFullscreenIfSupported = useCallback(async () => {
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen();
       }
     } catch {
-      // iOS Safari or restricted iframe — gracefully fall back to Tier-2 CSS rotation
-    }
-    try {
-      const orient = screen.orientation as ScreenOrientation & {
-        lock?: (orientation: string) => Promise<void>;
-      };
-      if (orient?.lock) {
-        await orient.lock('landscape');
-      }
-    } catch {
-      // Gracefully handled by CSS Auto-Landscape fallback
+      // iOS Safari or restricted in-app browser — play cleanly in native viewport
     }
   }, []);
 
   const handleMobileStartSail = useCallback(() => {
     setMobileSplashOpen(false);
     engineRef.current?.unlockAudio();
-    void requestLandscapeAndFullscreen();
-  }, [requestLandscapeAndFullscreen]);
+  }, []);
 
   const handleToggleFullscreen = useCallback(async () => {
     engineRef.current?.unlockAudio();
@@ -1262,12 +1274,12 @@ export function App() {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
       } else {
-        await requestLandscapeAndFullscreen();
+        await requestFullscreenIfSupported();
       }
     } catch {
       // Ignore unsupported browsers cleanly
     }
-  }, [requestLandscapeAndFullscreen]);
+  }, [requestFullscreenIfSupported]);
 
   const handleAddDebugMoney = useCallback(() => {
     engineRef.current?.addDebugMoney();
@@ -1284,53 +1296,54 @@ export function App() {
         ? 'text-amber-400'
         : 'text-rose-400';
 
-  const viewportStyle: CSSProperties = isCssRotated
-    ? {
-        position: 'fixed',
-        top: '50%',
-        left: '50%',
-        width: '100dvh',
-        height: '100dvw',
-        transform: 'translate(-50%, -50%) rotate(90deg)',
-        transformOrigin: 'center center',
-        overflow: 'hidden',
-      }
-    : {
-        position: 'relative',
-        width: '100vw',
-        height: '100dvh',
-        overflow: 'hidden',
-      };
-
   return (
     <main
       id="game-viewport"
-      style={viewportStyle}
-      className={`bg-slate-950 ${isCssRotated ? 'css-rotated-landscape' : ''}`}
+      className="relative h-[100dvh] w-screen overflow-hidden bg-slate-950"
     >
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Tier-1 Mobile Frosted Welcome Splash: unlocks AudioContext + triggers Android Fullscreen & Landscape */}
+      {/* Non-blocking subtle Portrait orientation tip banner (all controls remain 100% interactive!) */}
+      {isPortraitMobile && !portraitHintDismissed && !mobileSplashOpen && !authModalOpen && (
+        <div
+          style={{ top: 'calc(6.35rem + var(--safe-top))' }}
+          className="pointer-events-none fixed left-1/2 z-20 -translate-x-1/2"
+        >
+          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-sky-400/35 bg-slate-950/82 px-3 py-1 text-[10px] font-medium whitespace-nowrap text-sky-200 shadow-lg backdrop-blur-md">
+            <span>📱 Xoay ngang màn hình để lái tàu rộng hơn</span>
+            <button
+              type="button"
+              onClick={() => setPortraitHintDismissed(true)}
+              aria-label="Ẩn gợi ý"
+              className="cursor-pointer rounded-full bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-slate-300 hover:bg-white/20 hover:text-white"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Welcome Splash: unlocks AudioContext & optional fullscreen (safe-area responsive) */}
       {mobileSplashOpen && (
-        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/50 p-4 text-center backdrop-blur-[3px]">
-          <div className="max-w-sm space-y-4 rounded-3xl border border-sky-400/35 bg-slate-950/82 px-7 py-6 shadow-2xl backdrop-blur-md">
+        <div className="safe-modal-backdrop pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/55 text-center backdrop-blur-[3px]">
+          <div className="flex max-h-[85dvh] w-[92vw] max-w-sm flex-col space-y-3.5 overflow-y-auto rounded-3xl border border-sky-400/35 bg-slate-950/88 px-5 py-5 shadow-2xl backdrop-blur-md">
             <div className="space-y-1">
-              <div className="text-[11px] font-bold tracking-[0.22em] text-sky-300 uppercase">
+              <div className="text-[10px] font-bold tracking-[0.2em] text-sky-300 uppercase">
                 Mô Phỏng Đánh Cá Lưới Vây 3D
               </div>
-              <h1 className="text-2xl font-black tracking-tight text-white">
+              <h1 className="text-xl font-black tracking-tight text-white sm:text-2xl">
                 NGƯ DÂN LẠCH QUÈN 3D
               </h1>
             </div>
             <button
               type="button"
               onClick={handleMobileStartSail}
-              className="w-full cursor-pointer rounded-2xl border-2 border-emerald-300/90 bg-gradient-to-r from-emerald-500 to-teal-500 px-6 py-3 text-sm font-black tracking-wide text-slate-950 shadow-xl shadow-emerald-900/50 transition hover:brightness-110 active:scale-95"
+              className="w-full cursor-pointer rounded-2xl border-2 border-emerald-300/90 bg-gradient-to-r from-emerald-500 to-teal-500 px-5 py-2.5 text-sm font-black tracking-wide text-slate-950 shadow-xl shadow-emerald-900/50 transition hover:brightness-110 active:scale-95"
             >
               ⚓ RA KHƠI NGAY
             </button>
             <p className="text-[10px] text-slate-400">
-              Tự động bật âm thanh hàng hải &amp; tối ưu toàn màn hình ngang
+              Bật âm thanh hàng hải · Hỗ trợ cả màn hình dọc &amp; ngang
             </p>
           </div>
         </div>
@@ -1459,7 +1472,7 @@ export function App() {
         showKeyHints={showKeyHints}
         touchControlsActive={touchControlsActive}
         isCompactScreen={isCompactScreen}
-        isCssRotated={isCssRotated}
+        isPortraitMobile={isPortraitMobile}
         onToggleKeyHints={handleToggleKeyHints}
         onToggleCamera={handleToggleCamera}
         onToggleFishingLights={handleToggleFishingLights}
@@ -1503,7 +1516,9 @@ export function App() {
           onToggleOpen={handleToggleChat}
           onSendMessage={handleSendChat}
           onOpenAuth={() => {
-            void refreshServerHealth();
+            if (serverWakeStatus === 'offline') {
+              void refreshServerHealth();
+            }
             setAuthModalOpen(true);
           }}
         />
@@ -1549,7 +1564,9 @@ export function App() {
           serverOnline={serverOnline}
           cloudSyncState={cloudSyncState}
           onOpenAuthModal={() => {
-            void refreshServerHealth();
+            if (serverWakeStatus === 'offline') {
+              void refreshServerHealth();
+            }
             setAuthModalOpen(true);
           }}
           onLogout={handleLogout}
@@ -1566,8 +1583,8 @@ export function App() {
 
       {!mobileSplashOpen && authModalOpen && (
         <AuthModal
-          serverOnline={serverOnline}
-          checkingServer={checkingServer}
+          serverWakeStatus={serverWakeStatus}
+          wakeElapsedSec={wakeElapsedSec}
           canClose={true}
           onRefreshHealth={() => void refreshServerHealth()}
           onAuthSuccess={handleAuthSuccess}
