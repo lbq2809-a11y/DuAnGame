@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchLeaderboard } from '../network/ApiClient';
-import type { LeaderboardResponse } from '../types/environment';
+import type { LeaderboardEntry, LeaderboardResponse } from '../types/environment';
+
+interface LocalPlayerLeaderboardInfo {
+  displayName: string;
+  boatCode: string;
+  money: number;
+  totalFishCaughtKg: number;
+  isOnline: boolean;
+}
 
 interface LeaderboardModalProps {
   authToken: string | null;
   myPlayerId: number | null;
+  npcEntries: LeaderboardEntry[];
+  localPlayer: LocalPlayerLeaderboardInfo;
+  onlinePlayerIds: number[];
   onClose: () => void;
 }
 
@@ -15,21 +26,36 @@ function getRankMedal(rank: number): string {
   return `#${rank}`;
 }
 
-export function LeaderboardModal({ authToken, myPlayerId, onClose }: LeaderboardModalProps) {
+export function LeaderboardModal({
+  authToken,
+  myPlayerId,
+  npcEntries,
+  localPlayer,
+  onlinePlayerIds,
+  onClose,
+}: LeaderboardModalProps) {
   const [tab, setTab] = useState<'money' | 'catch'>('money');
-  const [data, setData] = useState<LeaderboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [remoteData, setRemoteData] = useState<LeaderboardResponse | null>(null);
+  const [loading, setLoading] = useState(Boolean(authToken));
+  const [offlineNote, setOfflineNote] = useState<string | null>(null);
 
   const loadData = useCallback(
     async (by: 'money' | 'catch') => {
+      if (!authToken) {
+        setRemoteData(null);
+        setOfflineNote('Chế độ Offline · Thi đua cùng 8 thuyền trưởng địa phương Lạch Quèn');
+        setLoading(false);
+        return;
+      }
+
       setLoading(true);
-      setErrorMsg(null);
-      const res = await fetchLeaderboard(by, 10, authToken);
+      setOfflineNote(null);
+      const res = await fetchLeaderboard(by, 20, authToken);
       if (res.ok) {
-        setData(res.data);
+        setRemoteData(res.data);
       } else {
-        setErrorMsg(res.error);
+        setRemoteData(null);
+        setOfflineNote('Tạm hiển thị BXH địa phương (không tải được dữ liệu Cloud)');
       }
       setLoading(false);
     },
@@ -39,6 +65,69 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
   useEffect(() => {
     void loadData(tab);
   }, [tab, loadData]);
+
+  // Client-side merge: Real players + Local Player + 8 live Nghệ An NPC Captains (never stored in server DB)
+  const { rankedTop, myRanked } = useMemo(() => {
+    const onlineSet = new Set<number>(onlinePlayerIds);
+    const effectiveMyId = myPlayerId ?? 0;
+    const byId = new Map<number, LeaderboardEntry>();
+
+    // 1. Add real players returned from server
+    if (remoteData?.top) {
+      for (const p of remoteData.top) {
+        byId.set(p.playerId, {
+          ...p,
+          isNpc: false,
+          isOnline: onlineSet.has(p.playerId) || (myPlayerId !== null && p.playerId === myPlayerId),
+        });
+      }
+    }
+
+    // 2. Ensure the current local player is always present with live up-to-date values
+    const existingMe = byId.get(effectiveMyId);
+    byId.set(effectiveMyId, {
+      rank: 0,
+      playerId: effectiveMyId,
+      displayName: existingMe?.displayName ?? localPlayer.displayName,
+      boatCode: existingMe?.boatCode ?? localPlayer.boatCode,
+      money: Math.max(existingMe?.money ?? 0, Math.round(localPlayer.money)),
+      totalFishCaughtKg: Math.max(
+        existingMe?.totalFishCaughtKg ?? 0,
+        Math.round(localPlayer.totalFishCaughtKg),
+      ),
+      isNpc: false,
+      isOnline: localPlayer.isOnline,
+    });
+
+    // 3. Merge all 8 live Nghệ An NPC captains
+    for (const npc of npcEntries) {
+      byId.set(npc.playerId, {
+        ...npc,
+        isNpc: true,
+        isOnline: false,
+      });
+    }
+
+    const sorted = Array.from(byId.values()).sort((a, b) => {
+      if (tab === 'money') {
+        if (b.money !== a.money) return b.money - a.money;
+        return b.totalFishCaughtKg - a.totalFishCaughtKg;
+      }
+      if (b.totalFishCaughtKg !== a.totalFishCaughtKg) {
+        return b.totalFishCaughtKg - a.totalFishCaughtKg;
+      }
+      return b.money - a.money;
+    });
+
+    const ranked = sorted.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+    const me = ranked.find((e) => e.playerId === effectiveMyId) ?? null;
+    return {
+      rankedTop: ranked.slice(0, 15),
+      myRanked: me,
+    };
+  }, [remoteData, npcEntries, localPlayer, myPlayerId, onlinePlayerIds, tab]);
+
+  const effectiveMyId = myPlayerId ?? 0;
 
   return (
     <div
@@ -83,8 +172,8 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
           </div>
         </div>
 
-        {/* Tab Selector */}
-        <div className="shrink-0 border-b border-white/10 bg-slate-900/60 px-3 py-1.5 md:px-5 md:py-2">
+        {/* Tab Selector & Legend */}
+        <div className="shrink-0 space-y-1.5 border-b border-white/10 bg-slate-900/60 px-3 py-1.5 md:px-5 md:py-2">
           <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-slate-950/75 p-1">
             <button
               type="button"
@@ -109,24 +198,30 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
               🐟 Vua đánh bắt (kg)
             </button>
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
+                Trực tuyến
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="text-amber-300">⚓</span>
+                Tàu địa phương
+              </span>
+            </div>
+            {offlineNote && <span className="truncate text-sky-300/85">{offlineNote}</span>}
+          </div>
         </div>
 
-        {/* Scrollable Top 10 List */}
+        {/* Scrollable Ranked List */}
         <div className="min-h-0 flex-1 overflow-y-auto p-2.5 text-xs md:p-4">
           {loading ? (
             <div className="py-10 text-center text-slate-400">Đang tải Bảng xếp hạng...</div>
-          ) : errorMsg ? (
-            <div className="rounded-xl border border-rose-400/45 bg-rose-950/50 p-3 text-center text-rose-200">
-              ⚠ {errorMsg}
-            </div>
-          ) : !data || data.top.length === 0 ? (
-            <div className="py-10 text-center text-slate-400">
-              Chưa có dữ liệu ngư dân trực tuyến. Hãy đăng nhập và ra khơi để ghi danh!
-            </div>
           ) : (
             <div className="space-y-1.5">
-              {data.top.map((entry) => {
-                const isMe = myPlayerId !== null && entry.playerId === myPlayerId;
+              {rankedTop.map((entry) => {
+                const isMe = entry.playerId === effectiveMyId && !entry.isNpc;
                 return (
                   <div
                     key={entry.playerId}
@@ -153,11 +248,31 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
                         {getRankMedal(entry.rank)}
                       </span>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {entry.isOnline && !entry.isNpc && (
+                            <span
+                              title="Thuyền trưởng đang trực tuyến ngoài khơi"
+                              className="inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+                            />
+                          )}
+                          {entry.isNpc && (
+                            <span
+                              title="Tàu cá địa phương Lạch Quèn"
+                              className="shrink-0 text-[10px] text-amber-300/85"
+                            >
+                              ⚓
+                            </span>
+                          )}
                           <span className="truncate font-bold text-white">
                             {entry.displayName}
                           </span>
-                          <span className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                              entry.isNpc
+                                ? 'bg-amber-500/15 text-amber-200/90'
+                                : 'bg-sky-500/20 text-sky-300'
+                            }`}
+                          >
                             {entry.boatCode}
                           </span>
                           {isMe && (
@@ -194,24 +309,22 @@ export function LeaderboardModal({ authToken, myPlayerId, onClose }: Leaderboard
 
         {/* Footer Personal Rank */}
         <div className="shrink-0 border-t border-white/10 bg-slate-900/90 px-4 py-2.5 text-xs sm:px-5">
-          {data?.me ? (
+          {myRanked ? (
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-300">
                 Hạng của bạn:{' '}
-                <strong className="font-mono text-sky-300">
-                  {data.me.rank > 0 ? `#${data.me.rank}` : 'Chưa xếp hạng'}
-                </strong>{' '}
-                · <span className="font-mono text-white">{data.me.boatCode}</span>
+                <strong className="font-mono text-sky-300">#{myRanked.rank}</strong> ·{' '}
+                <span className="font-mono text-white">{myRanked.boatCode}</span>
               </span>
               <span className="font-mono font-bold text-amber-300 tabular-nums">
                 {tab === 'money'
-                  ? `${data.me.money.toLocaleString('vi-VN')} đ`
-                  : `${Math.round(data.me.totalFishCaughtKg).toLocaleString('vi-VN')} kg`}
+                  ? `${myRanked.money.toLocaleString('vi-VN')} đ`
+                  : `${Math.round(myRanked.totalFishCaughtKg).toLocaleString('vi-VN')} kg`}
               </span>
             </div>
           ) : (
             <div className="text-center text-[11px] text-slate-400">
-              Đăng nhập tài khoản Cloud để ghi tên lên Bảng xếp hạng Lạch Quèn!
+              Ra khơi đánh cá để ghi tên lên Bảng xếp hạng Lạch Quèn!
             </div>
           )}
         </div>

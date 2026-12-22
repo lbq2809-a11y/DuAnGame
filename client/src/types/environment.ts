@@ -410,6 +410,10 @@ export interface LeaderboardEntry {
   boatCode: string;
   money: number;
   totalFishCaughtKg: number;
+  /** True for local Nghệ An NPC captains merged client-side */
+  isNpc?: boolean;
+  /** True when a real player is currently online in the sea room */
+  isOnline?: boolean;
 }
 
 export interface LeaderboardResponse {
@@ -499,4 +503,6 @@ export interface EngineMetrics {
   dailyOrders: DailyOrdersState;
   /** Number of active autonomous NPC vessels currently populating the sea */
   npcBoatCount: number;
+  /** Live simulated leaderboard stats for all 8 Nghệ An NPC captains */
+  npcLeaderboard: LeaderboardEntry[];
 }

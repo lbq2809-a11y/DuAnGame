@@ -60,15 +60,13 @@ export function VhfChat({
   useEffect(() => {
     if (!isOpen) return;
     const rafId = window.requestAnimationFrame(() => {
-      if (isOnline) {
-        inputRef.current?.focus();
-      }
+      inputRef.current?.focus();
       if (listRef.current) {
         listRef.current.scrollTop = listRef.current.scrollHeight;
       }
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [isOpen, isOnline]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen && listRef.current) {
@@ -78,14 +76,13 @@ export function VhfChat({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!isOnline) return;
     const cleaned = draft.trim();
     if (!cleaned) return;
     const now = Date.now();
     if (now < cooldownUntil) return;
     onSendMessage(cleaned.slice(0, 160));
     setDraft('');
-    setCooldownUntil(now + 1500);
+    setCooldownUntil(now + 1200);
   };
 
   // Show fading 2-3 line preview on Desktop (for both Online & live Offline NPC fisherman radio!)
@@ -203,15 +200,23 @@ export function VhfChat({
                 <span className="truncate text-xs font-bold text-teal-200">
                   📻 Bộ đàm VHF Kênh 16
                 </span>
-                <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
-                    isOnline
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-slate-700/70 text-slate-300'
-                  }`}
-                >
-                  {isOnline ? 'Online' : 'Offline'}
-                </span>
+                {isOnline ? (
+                  <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+                    Online
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleOpen(false);
+                      onOpenAuth();
+                    }}
+                    title="Kết nối Cloud để chat với người chơi thật"
+                    className="shrink-0 cursor-pointer rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200 transition hover:bg-sky-500/35"
+                  >
+                    ☁️ Kênh địa phương
+                  </button>
+                )}
               </div>
               <button
                 type="button"
@@ -236,7 +241,10 @@ export function VhfChat({
                 </div>
               ) : (
                 messages.map((m) => {
-                  const isMine = myPlayerId !== null && m.playerId === myPlayerId && !m.system;
+                  const isMine =
+                    !m.system &&
+                    ((myPlayerId !== null && m.playerId === myPlayerId) ||
+                      (myPlayerId === null && m.playerId === 0));
                   const isNpc = m.playerId < 0;
                   return (
                     <div
@@ -284,46 +292,32 @@ export function VhfChat({
               )}
             </div>
 
-            {!isOnline ? (
-              <div className="flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-slate-900/80 px-2.5 py-2 text-[10px]">
-                <span className="text-amber-200/90">Đăng nhập Online để nhắn tin VHF</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleOpen(false);
-                    onOpenAuth();
-                  }}
-                  className="shrink-0 cursor-pointer rounded-lg border border-sky-300/60 bg-sky-500/85 px-2.5 py-1 text-[10px] font-bold text-slate-950 hover:bg-sky-400"
-                >
-                  ☁️ Online
-                </button>
-              </div>
-            ) : (
-              <>
-                {/* Sticky Input Form */}
-                <form
-                  onSubmit={handleSubmit}
-                  className="flex shrink-0 items-center gap-1.5 border-t border-white/10 bg-slate-900/85 p-2"
-                >
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    maxLength={160}
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    placeholder="Nhắn tin qua VHF 16... (Enter gửi)"
-                    className="min-w-0 flex-1 rounded-lg border border-white/15 bg-slate-950/90 px-2.5 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-teal-400"
-                  />
-                  <button
-                    type="submit"
-                    disabled={draft.trim().length === 0}
-                    className="shrink-0 cursor-pointer rounded-lg border border-teal-300/70 bg-teal-500/85 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-teal-400 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    Gửi
-                  </button>
-                </form>
-              </>
-            )}
+            {/* Sticky Input Form (works both Online & local Nghệ An VHF channel!) */}
+            <form
+              onSubmit={handleSubmit}
+              className="flex shrink-0 items-center gap-1.5 border-t border-white/10 bg-slate-900/85 p-2"
+            >
+              <input
+                ref={inputRef}
+                type="text"
+                maxLength={160}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={
+                  isOnline
+                    ? 'Nhắn tin qua VHF 16... (Enter gửi)'
+                    : 'Hỏi cá ở đâu, giá cá, chào anh em... (Enter)'
+                }
+                className="min-w-0 flex-1 rounded-lg border border-white/15 bg-slate-950/90 px-2.5 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-teal-400"
+              />
+              <button
+                type="submit"
+                disabled={draft.trim().length === 0}
+                className="shrink-0 cursor-pointer rounded-lg border border-teal-300/70 bg-teal-500/85 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-teal-400 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Gửi
+              </button>
+            </form>
           </div>
         </div>
       )}

@@ -218,7 +218,8 @@ const INITIAL_METRICS: EngineMetrics = {
   nearbyTradeBoat: null,
   almanac: createDefaultAlmanac(),
   dailyOrders: createDailyOrdersForDate(getLocalDateKey()),
-  npcBoatCount: 3,
+  npcBoatCount: 8,
+  npcLeaderboard: [],
 };
 
 export function App() {
@@ -297,6 +298,7 @@ export function App() {
 
   // Step 6C: VHF Channel 16 Community Text Chat & Redis Leaderboard
   const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
+  const [onlineRemotePlayerIds, setOnlineRemotePlayerIds] = useState<number[]>([]);
   const [almanacOpen, setAlmanacOpen] = useState<boolean>(false);
   const [tripSummary, setTripSummary] = useState<TripSummaryData | null>(null);
   const [chatOpen, setChatOpen] = useState<boolean>(false);
@@ -671,6 +673,7 @@ export function App() {
         if (status === 'connected') {
           setServerWakeStatus('online');
         } else {
+          setOnlineRemotePlayerIds([]);
           voiceChatRef.current?.clearPlaybackQueue();
           setIncomingTradeInvite(null);
           setPendingTradeInfo(null);
@@ -692,6 +695,7 @@ export function App() {
           onlineCount: snapshot.onlineCount,
           remoteCount: snapshot.players.length,
         }));
+        setOnlineRemotePlayerIds(snapshot.players.map((p) => p.playerId));
       },
       onPlayerJoin: (ev) => {
         engineRef.current?.notifySystemAlert(
@@ -1206,7 +1210,25 @@ export function App() {
   }, []);
 
   const handleSendChat = useCallback((text: string) => {
-    multiplayerClientRef.current?.sendChatMessage(text);
+    const client = multiplayerClientRef.current;
+    if (client?.isConnected()) {
+      client.sendChatMessage(text);
+    } else {
+      const session = authSessionRef.current;
+      setChatMessages((prev) => [
+        ...prev.slice(-39),
+        {
+          id: `local_vhf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          playerId: session?.player.id ?? 0,
+          displayName: session?.player.displayName ?? 'Thuyền trưởng',
+          boatCode: session?.player.boatCode ?? 'NA-90268-TS',
+          text,
+          timestamp: Date.now(),
+          system: false,
+        },
+      ]);
+    }
+    engineRef.current?.notifyPlayerChatSent(text);
   }, []);
 
   const handleAuthSuccess = useCallback((payload: AuthPayload, isNewRegistration: boolean) => {
@@ -1676,6 +1698,15 @@ export function App() {
         <LeaderboardModal
           authToken={authSession?.token ?? null}
           myPlayerId={authSession?.player.id ?? null}
+          npcEntries={metrics.npcLeaderboard}
+          localPlayer={{
+            displayName: authSession?.player.displayName ?? 'Thuyền trưởng (Bạn)',
+            boatCode: authSession?.player.boatCode ?? 'NA-90268-TS',
+            money: metrics.economy.moneyVnd,
+            totalFishCaughtKg: metrics.stats.totalFishCaughtKg,
+            isOnline: multiplayer.status === 'connected',
+          }}
+          onlinePlayerIds={onlineRemotePlayerIds}
           onClose={() => setLeaderboardOpen(false)}
         />
       )}

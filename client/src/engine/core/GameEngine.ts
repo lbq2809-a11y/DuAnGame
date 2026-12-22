@@ -23,6 +23,7 @@ import { createBoatVisualRig, type BoatVisualRig } from '../entities/BoatModel';
 import { FishSystem } from '../entities/FishSystem';
 import { NpcFleetSystem } from '../entities/NpcFleetSystem';
 import { OceanSystem } from '../environment/OceanSystem';
+import { PortLifeSystem } from '../environment/PortLifeSystem';
 import { PORT_DOCKING_ZONE, PORT_NAME, PortSystem } from '../environment/PortSystem';
 import { SkySystem } from '../environment/SkySystem';
 import { WeatherSystem } from '../environment/WeatherSystem';
@@ -110,6 +111,7 @@ export class GameEngine {
   private readonly oceanSystem: OceanSystem;
   private readonly weatherSystem: WeatherSystem;
   private readonly portSystem: PortSystem;
+  private readonly portLifeSystem: PortLifeSystem;
   private readonly boatRig: BoatVisualRig;
   private readonly boatController: BoatController;
   private readonly buoyancySystem: BuoyancySystem;
@@ -194,6 +196,7 @@ export class GameEngine {
   private activeSonarRange = 200;
   private storageMode: 'offline' | 'cloud' = 'offline';
   private cloudSaveReady = true;
+  private currentBoatCode = 'NA-90268-TS';
   private autoSaveTimer = 0;
   private saveSeq = 0;
   private savedAtIso: string | null = null;
@@ -288,6 +291,7 @@ export class GameEngine {
     this.buoyancySystem = new BuoyancySystem(this.boatRig);
     this.collisionSystem = new CollisionSystem(this.scene);
     this.portSystem = new PortSystem(this.scene, this.collisionSystem);
+    this.portLifeSystem = new PortLifeSystem(this.scene);
     this.fishingLightSystem = new FishingLightSystem(this.boatRig);
     this.fishSystem = new FishSystem(this.scene);
     this.purseSeineSystem = new PurseSeineSystem(
@@ -346,6 +350,13 @@ export class GameEngine {
         if (highlights.length > 0) {
           this.audioSystem.playPortAction('upgrade');
         }
+        this.npcFleetSystem.notifyPlayerCatchAchievement(
+          this.currentBoatCode,
+          addedKg,
+          highlights,
+          this.boatController.state.x,
+          this.boatController.state.z,
+        );
         this.stats.totalHauls += 1;
         this.stats.totalFishCaughtKg += addedKg;
         this.saveProgressNow(false);
@@ -821,6 +832,13 @@ export class GameEngine {
     this.audioSystem.playVhfSquelch();
   }
 
+  /** Lets nearby Nghệ An NPC captains naturally reply when the player chats on VHF Channel 16. */
+  public notifyPlayerChatSent(text: string): void {
+    if (this.disposed) return;
+    const onlineRemotes = this.multiplayerSyncActive ? this.remoteBoatsManager.getRemoteCount() : 0;
+    this.npcFleetSystem.handlePlayerChatMessage(text, this.currentBoatCode, onlineRemotes);
+  }
+
   /**
    * Applies an authoritative Server Economy transaction result (sell/refill/upgrade/rescue)
    * IN PLACE without closing PortOverlay or teleporting the vessel.
@@ -1043,6 +1061,7 @@ export class GameEngine {
     if (this.disposed) return;
     this.storageMode = 'cloud';
     this.cloudSaveReady = true;
+    this.currentBoatCode = boatCode;
     this.boatRig.setRegistrationNumber(boatCode);
     this.applySaveSnapshot(saveData);
   }
@@ -1055,6 +1074,7 @@ export class GameEngine {
     if (this.disposed) return;
     this.storageMode = 'offline';
     this.cloudSaveReady = true;
+    this.currentBoatCode = 'NA-90268-TS';
     this.boatRig.setRegistrationNumber('NA-90268-TS');
     const offlineSave = loadPlayerSave();
     if (offlineSave) {
@@ -1067,6 +1087,7 @@ export class GameEngine {
   /** Repaints the player vessel registration code (e.g. NA-90268-TS) on both hull sides in real time. */
   public setBoatRegistrationNumber(boatCode: string): void {
     if (this.disposed) return;
+    this.currentBoatCode = boatCode;
     this.boatRig.setRegistrationNumber(boatCode);
   }
 
@@ -1849,7 +1870,7 @@ export class GameEngine {
       this.skySystem.lightingState,
     );
 
-    // 4b. Update Port Lighthouse rotation, automatic night pier lights & docking zone pulse
+    // 4b. Update Port Lighthouse rotation, night pier lights & living harbor residents (< 280m mobile guard)
     this.portSystem.update(
       dt,
       this.elapsedSeconds,
@@ -1858,8 +1879,16 @@ export class GameEngine {
       boatPose.x,
       boatPose.z,
     );
+    this.portLifeSystem.update(
+      dt,
+      this.elapsedSeconds,
+      this.timeOfDay,
+      this.waveIntensity,
+      boatPose.x,
+      boatPose.z,
+    );
 
-    // 4c. Update Online Multiplayer Remote Vessels & Autonomous NPC Fishing Fleet
+    // 4c. Update Online Multiplayer Remote Vessels & Autonomous 8-Boat NPC Fishing Fleet
     this.remoteBoatsManager.update(
       dt,
       this.elapsedSeconds,
@@ -1868,9 +1897,11 @@ export class GameEngine {
       this.skySystem.lightingState,
     );
     const liveWeatherTelemetry = this.weatherSystem.getTelemetry();
+    const liveMarketQuotes = this.economySystem.getTelemetry().marketQuotes;
     this.npcFleetSystem.update({
       dt,
       elapsedSeconds: this.elapsedSeconds,
+      timeOfDayHours: this.timeOfDay,
       waveIntensity: this.waveIntensity,
       camera: this.camera,
       lighting: this.skySystem.lightingState,
@@ -1879,6 +1910,7 @@ export class GameEngine {
       weatherState: liveWeatherTelemetry.current,
       stormWarningSeconds: liveWeatherTelemetry.stormWarningSeconds,
       fishSystem: this.fishSystem,
+      marketQuotes: liveMarketQuotes,
     });
 
     // 5. Update 5 physical channel buoys (live collider x/z + wave normal + knockback tilt)
@@ -2034,6 +2066,7 @@ export class GameEngine {
         almanac: this.progressionSystem.getAlmanacSnapshot(),
         dailyOrders: this.progressionSystem.getDailyOrdersSnapshot(),
         npcBoatCount: this.npcFleetSystem.getNpcCount(),
+        npcLeaderboard: this.npcFleetSystem.getLeaderboardEntries(),
       });
     }
   };
@@ -2061,6 +2094,7 @@ export class GameEngine {
     this.boatController.dispose();
     this.buoyancySystem.dispose();
     this.portSystem.dispose();
+    this.portLifeSystem.dispose();
     this.collisionSystem.dispose();
     this.fishingLightSystem.dispose();
     this.purseSeineSystem.dispose();

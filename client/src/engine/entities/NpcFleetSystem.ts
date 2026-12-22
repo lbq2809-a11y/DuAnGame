@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type {
+  CatchRecordHighlight,
+  FishSpeciesId,
+  LeaderboardEntry,
   SonarRemoteBoatBlip,
+  SpeciesMarketQuote,
   VhfChatMessage,
   WeatherStateId,
 } from '../../types/environment';
@@ -9,19 +13,34 @@ import type { FishSystem } from './FishSystem';
 import type { SkyLightingState } from '../environment/SkySystem';
 import { getWaveHeightAndNormal } from '../utils/WaveMath';
 
-const MAX_TOTAL_VESSELS = 4;
+/** Maximum total vessels visible on the sea (local player + online peers + NPCs) */
+const MAX_TOTAL_VESSELS = 9;
 const NPC_NET_RING_VERTS = 25;
-const NAMEPLATE_VISIBLE_DIST = 250;
+const NAMEPLATE_VISIBLE_DIST = 260;
 
 const WARM_LAMP_COLOR = new THREE.Color(0xffefbe);
 const COOL_LAMP_COLOR = new THREE.Color(0xdcf5ff);
 
+const SPECIES_LABELS: Record<FishSpeciesId, string> = {
+  ca_com: 'Cá cơm',
+  ca_nuc: 'Cá nục',
+  ca_trich: 'Cá trích',
+  ca_ngu: 'Cá ngừ con',
+};
+
 type NpcPhase = 'SAILING_TO_GROUNDS' | 'FISHING_LIGHT_NET' | 'RETURNING_TO_PORT' | 'HARBOR_PAUSE';
+type NpcZone = 'near' | 'mid' | 'offshore';
+type NpcWealthTier = 'rookie' | 'mid' | 'veteran';
 
 interface NpcProfile {
   id: number;
   boatCode: string;
   displayName: string;
+  shortName: string;
+  zone: NpcZone;
+  tier: NpcWealthTier;
+  initialMoneyVnd: number;
+  initialCatchKg: number;
   initialPhase: NpcPhase;
   spawnX: number;
   spawnZ: number;
@@ -31,35 +50,50 @@ interface NpcProfile {
   harborHoldZ: number;
 }
 
+/**
+ * 8 authentic Nghệ An NPC fishing vessels spanning 3 sea zones (near channel, mid-range, offshore)
+ * and 3 balanced wealth tiers (2 rookies 3.5–6M, 3 mid 10–25M, 3 veterans 40–85M) for engaging
+ * Leaderboard climbing and lively traffic entering/leaving Lạch Quèn port at all times.
+ */
 const NPC_PROFILES: readonly NpcProfile[] = [
   {
     id: -101,
     boatCode: 'NA-90214-TS',
     displayName: 'Bác Năm',
+    shortName: 'Bác Năm',
+    zone: 'near',
+    tier: 'veteran',
+    initialMoneyVnd: 58_400_000,
+    initialCatchKg: 11_250,
     initialPhase: 'SAILING_TO_GROUNDS',
-    spawnX: -54,
-    spawnZ: -38,
+    spawnX: -52,
+    spawnZ: -44,
     spawnYaw: 0.35,
     grounds: [
-      { x: -135, z: -155 },
-      { x: -175, z: -230 },
-      { x: -92, z: -265 },
+      { x: -115, z: -130 },
+      { x: -75, z: -165 },
+      { x: -145, z: -155 },
     ],
-    harborHoldX: -28,
+    harborHoldX: -26,
     harborHoldZ: 74,
   },
   {
     id: -102,
     boatCode: 'NA-91582-TS',
     displayName: 'Anh Tư',
+    shortName: 'Anh Tư',
+    zone: 'mid',
+    tier: 'mid',
+    initialMoneyVnd: 18_600_000,
+    initialCatchKg: 3_920,
     initialPhase: 'FISHING_LIGHT_NET',
-    spawnX: 118,
-    spawnZ: -148,
+    spawnX: 122,
+    spawnZ: -175,
     spawnYaw: -0.6,
     grounds: [
-      { x: 122, z: -152 },
-      { x: 176, z: -215 },
-      { x: 85, z: -255 },
+      { x: 126, z: -178 },
+      { x: 168, z: -228 },
+      { x: 88, z: -245 },
     ],
     harborHoldX: -18,
     harborHoldZ: 68,
@@ -68,23 +102,140 @@ const NPC_PROFILES: readonly NpcProfile[] = [
     id: -103,
     boatCode: 'NA-93607-TS',
     displayName: 'Chú Bảy',
+    shortName: 'Chú Bảy',
+    zone: 'offshore',
+    tier: 'veteran',
+    initialMoneyVnd: 76_800_000,
+    initialCatchKg: 15_420,
     initialPhase: 'RETURNING_TO_PORT',
-    spawnX: -24,
-    spawnZ: -210,
+    spawnX: -16,
+    spawnZ: -195,
     spawnYaw: Math.PI,
     grounds: [
-      { x: -22, z: -245 },
-      { x: 46, z: -305 },
-      { x: -105, z: -310 },
+      { x: -24, z: -340 },
+      { x: 74, z: -385 },
+      { x: -125, z: -370 },
     ],
-    harborHoldX: -36,
+    harborHoldX: -34,
     harborHoldZ: 64,
+  },
+  {
+    id: -104,
+    boatCode: 'NA-92418-TS',
+    displayName: 'O Lan',
+    shortName: 'O Lan',
+    zone: 'near',
+    tier: 'mid',
+    initialMoneyVnd: 13_900_000,
+    initialCatchKg: 2_840,
+    initialPhase: 'FISHING_LIGHT_NET',
+    spawnX: 84,
+    spawnZ: -95,
+    spawnYaw: 1.2,
+    grounds: [
+      { x: 88, z: -98 },
+      { x: 128, z: -120 },
+      { x: 54, z: -145 },
+    ],
+    harborHoldX: -12,
+    harborHoldZ: 60,
+  },
+  {
+    id: -105,
+    boatCode: 'NA-94801-TS',
+    displayName: 'Cậu Tám',
+    shortName: 'Cậu Tám',
+    zone: 'mid',
+    tier: 'rookie',
+    initialMoneyVnd: 4_850_000,
+    initialCatchKg: 790,
+    initialPhase: 'SAILING_TO_GROUNDS',
+    spawnX: -110,
+    spawnZ: -120,
+    spawnYaw: 0.45,
+    grounds: [
+      { x: -185, z: -215 },
+      { x: -145, z: -265 },
+      { x: -210, z: -170 },
+    ],
+    harborHoldX: -38,
+    harborHoldZ: 72,
+  },
+  {
+    id: -106,
+    boatCode: 'NA-95120-TS',
+    displayName: 'Bác Toàn',
+    shortName: 'Bác Toàn',
+    zone: 'offshore',
+    tier: 'veteran',
+    initialMoneyVnd: 44_200_000,
+    initialCatchKg: 8_760,
+    initialPhase: 'FISHING_LIGHT_NET',
+    spawnX: 195,
+    spawnZ: -315,
+    spawnYaw: -1.1,
+    grounds: [
+      { x: 205, z: -320 },
+      { x: 255, z: -265 },
+      { x: 150, z: -375 },
+    ],
+    harborHoldX: -22,
+    harborHoldZ: 56,
+  },
+  {
+    id: -107,
+    boatCode: 'NA-96309-TS',
+    displayName: 'Anh Dũng',
+    shortName: 'Anh Dũng',
+    zone: 'near',
+    tier: 'rookie',
+    initialMoneyVnd: 3_920_000,
+    initialCatchKg: 540,
+    initialPhase: 'RETURNING_TO_PORT',
+    spawnX: 18,
+    spawnZ: -36,
+    spawnYaw: Math.PI - 0.18,
+    grounds: [
+      { x: 38, z: -135 },
+      { x: -58, z: -118 },
+      { x: 12, z: -175 },
+    ],
+    harborHoldX: -28,
+    harborHoldZ: 66,
+  },
+  {
+    id: -108,
+    boatCode: 'NA-97745-TS',
+    displayName: 'Tàu Minh Phát',
+    shortName: 'Minh Phát',
+    zone: 'mid',
+    tier: 'mid',
+    initialMoneyVnd: 23_500_000,
+    initialCatchKg: 5_080,
+    initialPhase: 'HARBOR_PAUSE',
+    spawnX: -30,
+    spawnZ: 58,
+    spawnYaw: 0.12,
+    grounds: [
+      { x: 20, z: -245 },
+      { x: -86, z: -240 },
+      { x: 105, z: -275 },
+    ],
+    harborHoldX: -30,
+    harborHoldZ: 58,
   },
 ];
 
+interface NpcCareerState {
+  profile: NpcProfile;
+  money: number;
+  totalFishCaughtKg: number;
+}
+
 interface NpcBoatEntry {
   profile: NpcProfile;
-  rig: BoatVisualRig;
+  root: THREE.Group;
+  lampBulbMat: THREE.MeshStandardMaterial;
   x: number;
   z: number;
   yaw: number;
@@ -114,11 +265,225 @@ interface NpcBoatEntry {
   netLine: THREE.Line;
 }
 
+interface ScheduledVhfItem {
+  delaySec: number;
+  speaker: NpcProfile;
+  text: string;
+}
+
+interface BanterContext {
+  weatherState: WeatherStateId;
+  stormWarningSeconds: number;
+  timeOfDayHours: number;
+  isNight: boolean;
+  schoolReport: {
+    speciesName: string;
+    bearingLabel: string;
+    distanceFromPort: number;
+  } | null;
+  topPriceSpecies: { name: string; price: number } | null;
+}
+
+type BanterLineBuilder = (
+  a: NpcProfile,
+  b: NpcProfile,
+  c: NpcProfile,
+  ctx: BanterContext,
+) => { speaker: NpcProfile; text: string }[];
+
+interface BanterScript {
+  id: string;
+  tag: 'night' | 'storm' | 'rain' | 'market' | 'fish' | 'general';
+  build: BanterLineBuilder;
+}
+
+/** 16 authentic multi-turn Central-Vietnam / Nghệ An VHF fisherman conversations (2–3 turns each). */
+const BANTER_SCRIPTS: readonly BanterScript[] = [
+  // --- NIGHT / FISHING LIGHTS (4 scripts) ---
+  {
+    id: 'night_lights_1',
+    tag: 'night',
+    build: (a, b, c) => [
+      { speaker: a, text: 'Trời sập tối rồi, anh em bật giàn đèn cao áp lên dụ cá nổi tăm đi!' },
+      { speaker: b, text: `Tàu tui vừa lên đèn xong ${a.shortName} ơi, thấy cá cơm bắt đầu cuộn dưới mạn rồi.` },
+      { speaker: c, text: 'Nhớ để ý bình dầu nha mấy bác, bật đèn cả đêm máy phát ăn dầu cũng kha khá đó!' },
+    ],
+  },
+  {
+    id: 'night_lights_2',
+    tag: 'night',
+    build: (a, b) => [
+      { speaker: a, text: `Đêm nay trăng mờ biển lặng, đánh đèn câu mực với vây cá cơm là hết bài luôn ${b.shortName} ạ!` },
+      { speaker: b, text: 'Chuẩn bài luôn! Tui mới thả phao đèn giữ cá, đang quay vòng lưới đây, chúc anh em trúng đậm!' },
+    ],
+  },
+  {
+    id: 'night_lights_3',
+    tag: 'night',
+    build: (a, b, c) => [
+      { speaker: a, text: 'Ê ngoài hướng Đông thấy tàu nào bật đèn sáng rực cả một góc trời thế?' },
+      { speaker: b, text: `Tàu ${b.boatCode} của tui đó ${a.shortName}, mới nâng giàn đèn lên gom cá cho lẹ!` },
+      { speaker: c, text: 'Ái chà sang dữ nha! Để tui chạy qua gần gần ké ít ánh sáng với haha.' },
+    ],
+  },
+  {
+    id: 'night_lights_4',
+    tag: 'night',
+    build: (a, b) => [
+      { speaker: a, text: 'Mấy bác chạy ngang qua tàu đang tụ đèn nhớ giảm ga xuống 1/3 giùm cái nha, kẻo cá hoảng lặn mất!' },
+      { speaker: b, text: `Ok ${a.shortName}, tui đang né rộng ra ngoài vòng phao cho bác vây gọn mẻ đó.` },
+    ],
+  },
+
+  // --- STORM / ROUGH SEAS (3 scripts) ---
+  {
+    id: 'storm_1',
+    tag: 'storm',
+    build: (a, b, c) => [
+      { speaker: a, text: 'Gió giật mạnh lắm rồi bà con ơi! Sóng dựng đầu bạc hết cả rồi, tranh thủ thu lưới đi!' },
+      { speaker: b, text: `Tui đang kéo vội mẻ cuối rồi quay mũi chạy thẳng về cửa Lạch Quèn đây ${a.shortName}!` },
+      { speaker: c, text: 'Ai vỏ tàu dưới 50% đừng chạy hết ga đâm sóng nghe, kẻo nứt ván lại phải gọi SAR-37 kéo về!' },
+    ],
+  },
+  {
+    id: 'storm_2',
+    tag: 'storm',
+    build: (a, b) => [
+      { speaker: a, text: 'Chớp rạch ngang trời ghê quá trời đất! Các tàu ngoài khơi giữ vững tay lái hướng về hải đăng nhé!' },
+      { speaker: b, text: `Thấy tia đèn hải đăng Lạch Quèn quét rồi ${a.shortName} ơi, ráng bám luồng phao mà vô bến an toàn!` },
+    ],
+  },
+  {
+    id: 'rain_1',
+    tag: 'rain',
+    build: (a, b, c) => [
+      { speaker: a, text: 'Mưa rào dày hạt quá, tầm nhìn hơi mờ nhưng nghe bảo mưa thế này cá ngừ con dạn tiếng máy lắm.' },
+      { speaker: b, text: 'Đúng rồi đó! Nãy trên Sonar tui mới thấy chấm cam cá ngừ nổi gần mặt luôn.' },
+      { speaker: c, text: `Máu thì đánh nhanh một mẻ rồi vô cảng trú ${b.shortName} ơi, coi chừng nó chuyển giông bão đó!` },
+    ],
+  },
+
+  // --- LIVE MARKET PRICES (3 scripts) ---
+  {
+    id: 'market_1',
+    tag: 'market',
+    build: (a, b, c, ctx) => {
+      const spName = ctx.topPriceSpecies?.name ?? 'Cá ngừ con';
+      const priceText = ctx.topPriceSpecies
+        ? `${ctx.topPriceSpecies.price.toLocaleString('vi-VN')} đ/kg`
+        : 'giá cao lắm';
+      return [
+        { speaker: a, text: `Mới nghe thương lái trong chợ Lạch Quèn báo hôm nay ${spName} đang thu mua tới ${priceText} lận!` },
+        { speaker: b, text: `Thiệt không ${a.shortName}? Thế để tui ráng săn thêm mẻ nữa rồi vô bến chốt đơn luôn!` },
+        { speaker: c, text: 'Nhớ giữ đủ đá lạnh trong hầm nha, độ tươi trên 95% còn được thưởng thêm 5% giá nữa đó!' },
+      ];
+    },
+  },
+  {
+    id: 'market_2',
+    tag: 'market',
+    build: (a, b, _c, ctx) => {
+      const spName = ctx.topPriceSpecies?.name ?? 'Cá nục';
+      return [
+        { speaker: a, text: `Chợ cá Lạch Quèn sáng nay đông nghẹt người cân hàng, ${spName} lên bờ bao nhiêu hết bấy nhiêu.` },
+        { speaker: b, text: 'Tuyệt vời! Chuyến này vô bán xong tui vào xưởng nâng cấp cái hầm cá cho rộng hơn.' },
+      ];
+    },
+  },
+  {
+    id: 'market_3',
+    tag: 'market',
+    build: (a, b) => [
+      { speaker: a, text: 'Trong cảng có 2 đơn hàng hằng ngày thưởng tiền triệu đó, anh em nhớ ghé bảng chợ xem trước khi bán!' },
+      { speaker: b, text: `Cảm ơn ${a.shortName} nhắc nha, nãy tui thiếu chút nữa quên nhận thưởng đơn hàng luôn.` },
+    ],
+  },
+
+  // --- REAL FISH SCHOOL CALLOUTS (3 scripts) ---
+  {
+    id: 'fish_1',
+    tag: 'fish',
+    build: (a, b, c, ctx) => {
+      const sp = ctx.schoolReport?.speciesName ?? 'Cá nục';
+      const dir = ctx.schoolReport?.bearingLabel ?? 'Đông Bắc ngoài khơi';
+      const dist = ctx.schoolReport?.distanceFromPort ?? 220;
+      return [
+        { speaker: a, text: `Alo anh em ơi! Sonar tui mới quét thấy luồng ${sp} dày đặc ở ${dir}, cách cảng tầm ${dist}m!` },
+        { speaker: b, text: `Ngon quá ${a.shortName}! Tàu ${b.boatCode} đang bẻ lái hướng đó liền đây, chừa phần với nghe!` },
+        { speaker: c, text: 'Biển rộng cá nhiều, anh em cứ chia nhau mỗi tàu một vòng lưới là ấm no cả đội!' },
+      ];
+    },
+  },
+  {
+    id: 'fish_2',
+    tag: 'fish',
+    build: (a, b, _c, ctx) => {
+      const sp = ctx.schoolReport?.speciesName ?? 'Cá cơm';
+      const dir = ctx.schoolReport?.bearingLabel ?? 'Bắc cửa lạch';
+      const dist = ctx.schoolReport?.distanceFromPort ?? 190;
+      return [
+        { speaker: a, text: `Ngoài ${dir} khoảng ${dist}m thấy ${sp} nổi tăm trắng mặt biển kìa bà con ơi!` },
+        { speaker: b, text: `Nhận thông tin ${a.shortName} ơi! Đang ra khỏi luồng phao đây, cảm ơn bác đã báo bãi!` },
+      ];
+    },
+  },
+  {
+    id: 'fish_3',
+    tag: 'fish',
+    build: (a, b, c, ctx) => {
+      const sp = ctx.schoolReport?.speciesName ?? 'Cá trích';
+      const dir = ctx.schoolReport?.bearingLabel ?? 'Tây Bắc ngoài khơi';
+      return [
+        { speaker: a, text: `Có ai thấy đàn ${sp} nào gần đây không? Chạy nãy giờ mới được có nửa hầm.` },
+        { speaker: b, text: `Chạy lên hướng ${dir} đi ${a.shortName}, tui mới đánh một mẻ ở đó còn sót nhiều lắm!` },
+        { speaker: c, text: 'Xác nhận luôn, đàn đó đang nổi khá nông, thả lưới khép vòng nhanh là hốt gọn!' },
+      ];
+    },
+  },
+
+  // --- EVERYDAY CAMARADERIE / FUEL / ICE (3 scripts) ---
+  {
+    id: 'general_1',
+    tag: 'general',
+    build: (a, b, c) => [
+      { speaker: a, text: 'Sáng nay biển Lạch Quèn êm như mặt gương, nghe tiếng máy tàu nổ giòn tan thích ghê!' },
+      { speaker: b, text: `Thời tiết đẹp thế này mà không đánh đầy hầm cá thì phí lắm ${a.shortName} ơi!` },
+      { speaker: c, text: 'Chiều nay vô bến ai trúng quả đậm nhớ mời anh em chầu nước chè xanh ngoài cầu cảng nghe!' },
+    ],
+  },
+  {
+    id: 'general_2',
+    tag: 'general',
+    build: (a, b) => [
+      { speaker: a, text: `Ê ${b.shortName}, hầm đá lạnh bên tàu bác còn nhiều không? Trời nắng cá dễ tụt độ tươi lắm.` },
+      { speaker: b, text: 'Còn hơn nửa hầm bác ơi, tui mới mua đầy khoang đá trước khi rời bến hồi nãy.' },
+    ],
+  },
+  {
+    id: 'general_3',
+    tag: 'general',
+    build: (a, b, c) => [
+      { speaker: a, text: 'Mấy bác chạy ra xa bờ trên 300m nhớ canh dầu Diesel còn trên 25% rồi hãy quay về cho chắc ăn.' },
+      { speaker: b, text: 'Chuẩn luôn, bữa trước tui ham đuổi đàn cá ngừ quên nhìn kim dầu, phải gọi SAR-37 ra tiếp dầu giữa biển haha.' },
+      { speaker: c, text: 'Có đội cứu hộ SAR-37 trực kênh 16 cũng yên tâm, nhưng giữ dầu tự chạy về vẫn lời hơn!' },
+    ],
+  },
+];
+
 function wrapAngleRad(a: number): number {
   let r = a;
   while (r > Math.PI) r -= Math.PI * 2;
   while (r < -Math.PI) r += Math.PI * 2;
   return r;
+}
+
+function normalizeVietnamese(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .trim();
 }
 
 function createRadialGlowTexture(innerRgba: string, midRgba: string, size = 128): THREE.CanvasTexture {
@@ -185,6 +550,7 @@ function createNpcNameplateTexture(boatCode: string, displayName: string): THREE
 export interface NpcFleetUpdateInput {
   dt: number;
   elapsedSeconds: number;
+  timeOfDayHours: number;
   waveIntensity: number;
   camera: THREE.Camera;
   lighting: SkyLightingState;
@@ -193,28 +559,65 @@ export interface NpcFleetUpdateInput {
   weatherState: WeatherStateId;
   stormWarningSeconds: number;
   fishSystem: FishSystem;
+  marketQuotes: Record<FishSpeciesId, SpeciesMarketQuote>;
 }
 
 /**
- * Autonomous NPC Vietnamese Fishing Fleet System.
- * Keeps the sea lively (up to 4 total vessels including the local player & real online peers),
- * dynamically yielding slots 1-for-1 whenever real players connect.
- * Strictly zero PointLights and castShadow = false to maintain 55-60 FPS on mobile & integrated GPUs.
+ * Autonomous 8-Boat Nghệ An NPC Fishing Fleet (total up to 9 vessels on sea).
+ * Mobile-FPS Optimized:
+ *   - Builds ONE single shared `BoatVisualRig` template and clones it for all 8 NPC vessels
+ *     (ZERO duplicate 1024x512 PBR CanvasTextures or BufferGeometries, 1 flag wave pass total!)
+ *   - ZERO PointLights, castShadow = false & receiveShadow = false on all NPC meshes
+ *   - Dynamically yields vessel slots 1-for-1 as real online players join
+ *   - Simulates live Leaderboard progression + 16 multi-turn VHF conversations & player interaction!
  */
 export class NpcFleetSystem {
   private readonly scene: THREE.Scene;
+  private readonly sharedTemplateRig: BoatVisualRig;
   private readonly entries: NpcBoatEntry[] = [];
+  private readonly careerMap = new Map<number, NpcCareerState>();
+
   private readonly sharedLampHaloTex: THREE.CanvasTexture;
   private readonly sharedWaterGlowTex: THREE.CanvasTexture;
   private readonly sharedWaterGlowGeo: THREE.PlaneGeometry;
   private readonly tempLampColor = new THREE.Color();
 
-  private radioTimerSec = 58; // First ambient fisherman radio message after ~1 minute
+  // Multi-turn VHF Banter & Interactive Chat Scheduler
+  private banterTimerSec = 28; // First lively conversation arrives quickly (~28s in)
+  private lastBanterScriptId = '';
+  private achievementReplyCooldown = 0;
+  private leaderboardTickSec = 72;
   private radioSeq = 0;
+  private readonly scheduledVhfQueue: ScheduledVhfItem[] = [];
   private onNpcVhfMessage?: (msg: VhfChatMessage) => void;
+
+  // Snapshot of latest live context so chat replies can cite real fish/weather/prices
+  private lastFishSystem: FishSystem | null = null;
+  private lastWeatherState: WeatherStateId = 'BREEZY';
+  private lastStormWarningSec = 0;
+  private lastMarketQuotes: Record<FishSpeciesId, SpeciesMarketQuote> | null = null;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+
+    // Initialize live leaderboard career ledger for all 8 Nghệ An captains
+    for (const p of NPC_PROFILES) {
+      this.careerMap.set(p.id, {
+        profile: p,
+        money: p.initialMoneyVnd,
+        totalFishCaughtKg: p.initialCatchKg,
+      });
+    }
+
+    // Build ONE shared BoatVisualRig template (all 8 NPCs share its geometries & PBR textures!)
+    this.sharedTemplateRig = createBoatVisualRig({ registrationNumber: '' });
+    this.sharedTemplateRig.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+      }
+    });
+
     this.sharedLampHaloTex = createRadialGlowTexture(
       'rgba(255, 252, 230, 0.9)',
       'rgba(250, 210, 120, 0.32)',
@@ -228,7 +631,7 @@ export class NpcFleetSystem {
     this.sharedWaterGlowGeo = new THREE.PlaneGeometry(1, 1);
     this.sharedWaterGlowGeo.rotateX(-Math.PI * 0.5);
 
-    // Default to 3 NPCs (total 4 vessels with the local player) until online peers join
+    // Start with all 8 NPC vessels active (9 total with local player) until online peers join
     this.syncTargetNpcCount(0);
   }
 
@@ -240,12 +643,28 @@ export class NpcFleetSystem {
     return this.entries.length;
   }
 
+  /** Returns live simulated Leaderboard entries for all 8 Nghệ An NPC captains. */
+  public getLeaderboardEntries(): LeaderboardEntry[] {
+    const list: LeaderboardEntry[] = [];
+    for (const state of this.careerMap.values()) {
+      list.push({
+        rank: 0,
+        playerId: state.profile.id,
+        displayName: state.profile.displayName,
+        boatCode: state.profile.boatCode,
+        money: Math.round(state.money),
+        totalFishCaughtKg: Math.round(state.totalFishCaughtKg),
+        isNpc: true,
+        isOnline: false,
+      });
+    }
+    return list;
+  }
+
   /**
-   * Adjusts active NPC fleet count so total vessels on sea = max(onlinePlayers, 4):
-   *   0 remote peers (solo/Offline) -> 3 NPCs
-   *   1 remote peer  (2 real)       -> 2 NPCs
-   *   2 remote peers (3 real)       -> 1 NPC
-   *   3+ remote peers (4+ real)     -> 0 NPCs
+   * Adjusts active NPC fleet count so total vessels on sea = max(onlinePlayers, 9):
+   *   0 remote peers (solo/Offline) -> 8 NPCs
+   *   k remote peers                -> max(0, 8 - k) NPCs
    */
   public syncTargetNpcCount(onlineRemoteCount: number): void {
     const totalRealPlayers = 1 + Math.max(0, onlineRemoteCount);
@@ -265,12 +684,206 @@ export class NpcFleetSystem {
     }
   }
 
-  public update(input: NpcFleetUpdateInput): void {
-    if (this.entries.length === 0) return;
+  /**
+   * Schedules a celebratory / playful NPC VHF remark 2–3.5s after the player lands a big haul (> 250 kg)
+   * or unlocks a new species / breaks a personal kg record.
+   */
+  public notifyPlayerCatchAchievement(
+    playerBoatCode: string,
+    totalKg: number,
+    highlights: readonly CatchRecordHighlight[],
+    playerX: number,
+    playerZ: number,
+  ): void {
+    if (this.entries.length === 0 || this.achievementReplyCooldown > 0) return;
+    const isBigHaul = totalKg >= 250;
+    const hasHighlight = highlights.length > 0;
+    if (!isBigHaul && !hasHighlight) return;
 
+    this.achievementReplyCooldown = 25;
+
+    // Pick the nearest active NPC vessel so the callout feels grounded in the world
+    let speaker = this.entries[0].profile;
+    let bestDist = Infinity;
+    for (const npc of this.entries) {
+      const d = Math.hypot(npc.x - playerX, npc.z - playerZ);
+      if (d < bestDist) {
+        bestDist = d;
+        speaker = npc.profile;
+      }
+    }
+
+    let text: string;
+    const rec = highlights.find((h) => h.isNewRecord);
+    const newlyUnlocked = highlights.find((h) => h.isNewSpecies);
+
+    if (rec) {
+      const lines = [
+        `Trời ơi, tàu ${playerBoatCode} vừa phá kỷ lục ${rec.speciesName} (${rec.haulKg.toLocaleString('vi-VN')} kg) luôn hả? Mát tay quá bác ơi!`,
+        `Chà, nghe tin tàu ${playerBoatCode} lập kỷ lục mới ${rec.speciesName} ${rec.haulKg.toLocaleString('vi-VN')} kg rồi nha, vô cảng khao anh em đi!`,
+      ];
+      text = lines[Math.floor(Math.random() * lines.length)];
+    } else if (newlyUnlocked) {
+      text = `Chúc mừng tàu ${playerBoatCode} mới săn được mẻ ${newlyUnlocked.speciesName} đầu tiên (${newlyUnlocked.haulKg.toLocaleString('vi-VN')} kg) nha, ghi vào Sổ Tay liền đi!`;
+    } else {
+      const bigLines = [
+        `Chà, tàu ${playerBoatCode} trúng quả đậm ${totalKg.toLocaleString('vi-VN')} kg rồi nha, vô bờ khao anh em đi!`,
+        `Nhìn từ xa thấy tàu ${playerBoatCode} kéo mẻ ${totalKg.toLocaleString('vi-VN')} kg cá trắng mặt nước luôn kìa, bội thu quá!`,
+        `Quá đỉnh tàu ${playerBoatCode} ơi! Một mẻ ${totalKg.toLocaleString('vi-VN')} kg thế này về chợ Lạch Quèn cầm chắc tiền chục triệu!`,
+      ];
+      text = bigLines[Math.floor(Math.random() * bigLines.length)];
+    }
+
+    this.scheduledVhfQueue.push({
+      delaySec: 2.1 + Math.random() * 1.4,
+      speaker,
+      text,
+    });
+  }
+
+  /**
+   * Naturally responds to a player's VHF text message (~60% chance when few real players are online;
+   * higher ~75% in solo/Offline so solo captains always feel lively companionship).
+   */
+  public handlePlayerChatMessage(
+    rawText: string,
+    playerBoatCode: string,
+    onlineRemoteCount: number,
+  ): void {
+    if (this.entries.length === 0) return;
+    // Step back when the room already has plenty of real human captains chatting
+    if (onlineRemoteCount >= 4) return;
+    const replyChance = onlineRemoteCount === 0 ? 0.72 : 0.6;
+    if (Math.random() > replyChance) return;
+
+    const norm = normalizeVietnamese(rawText);
+    const speaker = this.entries[Math.floor(Math.random() * this.entries.length)].profile;
+
+    let reply: string;
+
+    if (
+      norm.includes('ca o dau') ||
+      norm.includes('o dau') ||
+      norm.includes('bai ca') ||
+      norm.includes('luong ca') ||
+      norm.includes('ca com') ||
+      norm.includes('ca nuc') ||
+      norm.includes('ca trich') ||
+      norm.includes('ca ngu') ||
+      norm.includes('chi bai')
+    ) {
+      const report = this.lastFishSystem?.getRandomActiveSchoolReport() ?? null;
+      if (report) {
+        reply = `${playerBoatCode} ơi, tui mới thấy đàn ${report.speciesName} dày ở ${report.bearingLabel}, cách cảng khoảng ${report.distanceFromPort}m đó, chạy qua mau đi!`;
+      } else {
+        reply = `Chạy thẳng hướng Bắc qua hàng phao cửa lạch tầm 200m là hay có cá cơm với cá nục lắm ${playerBoatCode} ạ!`;
+      }
+    } else if (
+      norm.includes('bao') ||
+      norm.includes('thoi tiet') ||
+      norm.includes('mua') ||
+      norm.includes('song') ||
+      norm.includes('gio')
+    ) {
+      if (this.lastWeatherState === 'STORM' || this.lastStormWarningSec > 0) {
+        reply = `Thời tiết xấu lắm rồi ${playerBoatCode} ơi, gió giật sóng lớn, tranh thủ chạy về cảng Lạch Quèn trú cho chắc ăn!`;
+      } else if (this.lastWeatherState === 'RAIN') {
+        reply = `Đang có mưa rào nhẹ ${playerBoatCode} ạ, sóng hơi nhấp nhô chút nhưng cá ngừ lại chịu nổi sát mặt lắm đó!`;
+      } else {
+        reply = `Biển lúc này đang êm đẹp lắm ${playerBoatCode} ơi, tranh thủ ra khơi làm vài mẻ cho đầy hầm đi!`;
+      }
+    } else if (
+      norm.includes('gia ca') ||
+      norm.includes('gia') ||
+      norm.includes('cho') ||
+      norm.includes('ban ca') ||
+      norm.includes('tien')
+    ) {
+      const best = this.findTopPricedSpecies();
+      if (best) {
+        reply = `Hôm nay chợ Lạch Quèn đang thu mua ${best.name} cao nhất tầm ${best.price.toLocaleString('vi-VN')} đ/kg đó ${playerBoatCode}, nhớ giữ đá lạnh cho cá tươi nhé!`;
+      } else {
+        reply = `Giá cá trong cảng đổi vào 6 giờ sáng mỗi ngày đó ${playerBoatCode}, giữ độ tươi trên 95% còn được cộng thêm 5% giá!`;
+      }
+    } else if (
+      norm.includes('dau') ||
+      norm.includes('da lanh') ||
+      norm.includes('het') ||
+      norm.includes('cuu') ||
+      norm.includes('sua')
+    ) {
+      reply = `Nếu lỡ cạn dầu hay hư vỏ ngoài khơi cứ bấm nút VHF 16 gọi tàu cứu hộ SAR-37 ra hỗ trợ liền nha ${playerBoatCode}!`;
+    } else if (
+      norm.includes('chao') ||
+      norm.includes('alo') ||
+      norm.includes('hello') ||
+      norm.includes('hi') ||
+      norm.includes('anh em') ||
+      norm.includes('ba con')
+    ) {
+      const greetings = [
+        `Chào thuyền trưởng ${playerBoatCode} nha! Chúc bác chuyến này ra khơi thuận buồm xuôi gió, đầy ắp hầm cá!`,
+        `Alo nghe rõ tàu ${playerBoatCode}! Hôm nay anh em Lạch Quèn ra khơi đông vui quá, cùng cố gắng nha!`,
+        `Chào ${playerBoatCode}! Cứ bám Sonar mà vây lưới, cần hỏi bãi cá hay giá chợ cứ hú kênh 16 nhé!`,
+      ];
+      reply = greetings[Math.floor(Math.random() * greetings.length)];
+    } else {
+      const genericReplies = [
+        `Nghe rõ rồi ${playerBoatCode} ơi! Tàu ${speaker.boatCode} tui cũng đang quần thảo ngoài này, chúc bác trúng mẻ lớn nha!`,
+        `Chuẩn luôn ${playerBoatCode} ạ! Lát vô cảng Lạch Quèn bán cá xong anh em giao lưu nước chè nhé!`,
+        `Ok bác ${playerBoatCode}, giữ liên lạc kênh 16 nha, có đàn cá lớn nào tui hú liền!`,
+      ];
+      reply = genericReplies[Math.floor(Math.random() * genericReplies.length)];
+    }
+
+    this.scheduledVhfQueue.push({
+      delaySec: 2.0 + Math.random() * 2.0,
+      speaker,
+      text: reply,
+    });
+  }
+
+  private findTopPricedSpecies(): { name: string; price: number } | null {
+    if (!this.lastMarketQuotes) return null;
+    let bestId: FishSpeciesId = 'ca_ngu';
+    let bestMult = -1;
+    let bestPrice = 0;
+    const keys: FishSpeciesId[] = ['ca_com', 'ca_nuc', 'ca_trich', 'ca_ngu'];
+    for (const sp of keys) {
+      const q = this.lastMarketQuotes[sp];
+      if (q && q.multiplier > bestMult) {
+        bestMult = q.multiplier;
+        bestId = sp;
+        bestPrice = q.currentPriceVnd;
+      }
+    }
+    return { name: SPECIES_LABELS[bestId], price: bestPrice };
+  }
+
+  private awardNpcSimulatedTrip(profile: NpcProfile): void {
+    const career = this.careerMap.get(profile.id);
+    if (!career) return;
+    let kgGain: number;
+    let vndGain: number;
+    if (profile.tier === 'rookie') {
+      kgGain = 45 + Math.random() * 75;
+      vndGain = 220_000 + Math.random() * 480_000;
+    } else if (profile.tier === 'mid') {
+      kgGain = 80 + Math.random() * 120;
+      vndGain = 450_000 + Math.random() * 820_000;
+    } else {
+      kgGain = 110 + Math.random() * 150;
+      vndGain = 680_000 + Math.random() * 1_150_000;
+    }
+    career.totalFishCaughtKg += Math.round(kgGain);
+    career.money += Math.round(vndGain / 10_000) * 10_000;
+  }
+
+  public update(input: NpcFleetUpdateInput): void {
     const dt = Math.min(Math.max(input.dt, 0), 0.05);
     const {
       elapsedSeconds,
+      timeOfDayHours,
       waveIntensity,
       camera,
       lighting,
@@ -279,7 +892,40 @@ export class NpcFleetSystem {
       weatherState,
       stormWarningSeconds,
       fishSystem,
+      marketQuotes,
     } = input;
+
+    this.lastFishSystem = fishSystem;
+    this.lastWeatherState = weatherState;
+    this.lastStormWarningSec = stormWarningSeconds;
+    this.lastMarketQuotes = marketQuotes;
+
+    if (this.achievementReplyCooldown > 0) {
+      this.achievementReplyCooldown = Math.max(0, this.achievementReplyCooldown - dt);
+    }
+
+    // Periodic Leaderboard progression tick every 65–88s so rankings feel dynamically alive
+    this.leaderboardTickSec -= dt;
+    if (this.leaderboardTickSec <= 0) {
+      this.leaderboardTickSec = 65 + Math.random() * 23;
+      const randomProfile = NPC_PROFILES[Math.floor(Math.random() * NPC_PROFILES.length)];
+      this.awardNpcSimulatedTrip(randomProfile);
+    }
+
+    // Process queued multi-turn & reactive VHF messages cleanly
+    for (let q = this.scheduledVhfQueue.length - 1; q >= 0; q--) {
+      const item = this.scheduledVhfQueue[q];
+      item.delaySec -= dt;
+      if (item.delaySec <= 0) {
+        this.scheduledVhfQueue.splice(q, 1);
+        this.dispatchVhfLine(item.speaker, item.text);
+      }
+    }
+
+    if (this.entries.length === 0) return;
+
+    // Animate shared flag & contact-foam shader ONCE per frame for ALL 8 cloned NPC vessels!
+    this.sharedTemplateRig.update(dt, elapsedSeconds, lighting);
 
     const nightFactor = lighting.nightFactor;
 
@@ -287,34 +933,34 @@ export class NpcFleetSystem {
       const npc = this.entries[i];
       npc.phaseTimer += dt;
 
-      // 1. State machine: Sailing Out -> Night Light & Purse-Seine Simulation -> Return to Port -> Pause
+      // 1. Autonomous zone state machine
       const ground = npc.profile.grounds[npc.groundIdx];
-      let desiredSpeed = 3.6;
+      let desiredSpeed = 3.8;
       let goalX = npc.targetX;
       let goalZ = npc.targetZ;
 
       if (npc.phase === 'SAILING_TO_GROUNDS') {
         goalX = ground.x;
         goalZ = ground.z;
-        desiredSpeed = 4.2;
+        desiredSpeed = npc.profile.zone === 'offshore' ? 4.8 : 4.2;
         npc.lightOn = nightFactor > 0.55;
         npc.netVisible = false;
 
-        if (Math.hypot(goalX - npc.x, goalZ - npc.z) < 22) {
+        if (Math.hypot(goalX - npc.x, goalZ - npc.z) < 24) {
           npc.phase = 'FISHING_LIGHT_NET';
           npc.phaseTimer = 0;
           npc.orbitAngle = Math.atan2(npc.z - ground.z, npc.x - ground.x);
           npc.orbitDir = Math.random() < 0.5 ? 1 : -1;
         }
       } else if (npc.phase === 'FISHING_LIGHT_NET') {
-        const fishingDuration = 58 + (i % 3) * 14;
-        const orbitRadius = 22;
+        const fishingDuration = 54 + (i % 4) * 14;
+        const orbitRadius = 21;
         npc.orbitAngle += npc.orbitDir * 0.11 * dt;
         goalX = ground.x + Math.cos(npc.orbitAngle) * orbitRadius;
         goalZ = ground.z + Math.sin(npc.orbitAngle) * orbitRadius;
         desiredSpeed = 1.9;
-        npc.lightOn = nightFactor > 0.22 || npc.phaseTimer < fishingDuration * 0.7;
-        npc.netVisible = npc.phaseTimer > 8 && npc.phaseTimer < fishingDuration - 6;
+        npc.lightOn = nightFactor > 0.22 || npc.phaseTimer < fishingDuration * 0.65;
+        npc.netVisible = npc.phaseTimer > 7 && npc.phaseTimer < fishingDuration - 6;
 
         if (npc.phaseTimer >= fishingDuration) {
           npc.phase = 'RETURNING_TO_PORT';
@@ -322,23 +968,24 @@ export class NpcFleetSystem {
           npc.netVisible = false;
         }
       } else if (npc.phase === 'RETURNING_TO_PORT') {
-        // Sail back cleanly to sheltered channel entrance near Lạch Quèn without hitting pier
         goalX = npc.profile.harborHoldX;
         goalZ = npc.profile.harborHoldZ;
-        desiredSpeed = 4.1;
+        desiredSpeed = 4.3;
         npc.lightOn = nightFactor > 0.5;
         npc.netVisible = false;
 
-        if (Math.hypot(goalX - npc.x, goalZ - npc.z) < 16) {
+        if (Math.hypot(goalX - npc.x, goalZ - npc.z) < 17) {
           npc.phase = 'HARBOR_PAUSE';
           npc.phaseTimer = 0;
+          // Award simulated catch revenue when an NPC vessel returns to Lạch Quèn port!
+          this.awardNpcSimulatedTrip(npc.profile);
         }
       } else {
-        // HARBOR_PAUSE: brief unloading pause outside Lạch Quèn channel before heading out again
+        // HARBOR_PAUSE outside Lạch Quèn berth before departing again
         desiredSpeed = 0.0;
         npc.lightOn = false;
         npc.netVisible = false;
-        if (npc.phaseTimer >= 16 + i * 5) {
+        if (npc.phaseTimer >= 12 + (i % 4) * 5) {
           npc.groundIdx = (npc.groundIdx + 1) % npc.profile.grounds.length;
           npc.targetX = npc.profile.grounds[npc.groundIdx].x;
           npc.targetZ = npc.profile.grounds[npc.groundIdx].z;
@@ -347,7 +994,7 @@ export class NpcFleetSystem {
         }
       }
 
-      // 2. Smooth steering + gentle collision avoidance from player boat & sibling NPCs
+      // 2. Smooth steering + collision avoidance from player boat, sibling NPCs & Lạch Quèn pier
       let steerX = goalX - npc.x;
       let steerZ = goalZ - npc.z;
       const goalDist = Math.hypot(steerX, steerZ);
@@ -356,7 +1003,6 @@ export class NpcFleetSystem {
         steerZ /= goalDist;
       }
 
-      // Repel away from player boat if within 30m
       const dxP = npc.x - playerX;
       const dzP = npc.z - playerZ;
       const distP = Math.hypot(dxP, dzP);
@@ -366,7 +1012,6 @@ export class NpcFleetSystem {
         steerZ += (dzP / distP) * weight;
       }
 
-      // Repel away from sibling NPCs
       for (let j = 0; j < this.entries.length; j++) {
         if (i === j) continue;
         const other = this.entries[j];
@@ -374,23 +1019,22 @@ export class NpcFleetSystem {
         const dzO = npc.z - other.z;
         const distO = Math.hypot(dxO, dzO);
         if (distO > 0.1 && distO < 26) {
-          const weight = ((26 - distO) / 26) * 1.6;
+          const weight = ((26 - distO) / 26) * 1.65;
           steerX += (dxO / distO) * weight;
           steerZ += (dzO / distO) * weight;
         }
       }
 
-      // Keep clear of Main Pier & Landmass east/south of harbor channel
-      if (npc.z > 82 && npc.x > -14) {
-        steerX -= 2.0;
+      // Steer cleanly west of Lạch Quèn Main Pier & Landmass
+      if (npc.z > 80 && npc.x > -14) {
+        steerX -= 2.2;
         steerZ -= 1.2;
       }
 
       if (desiredSpeed > 0.1 && (Math.abs(steerX) > 0.01 || Math.abs(steerZ) > 0.01)) {
-        // Local boat forward is -Z -> forward = (-sin(yaw), -cos(yaw))
         const desiredYaw = Math.atan2(-steerX, -steerZ);
         const yawErr = wrapAngleRad(desiredYaw - npc.yaw);
-        const maxTurn = 0.58 * dt;
+        const maxTurn = 0.62 * dt;
         npc.yaw = wrapAngleRad(npc.yaw + THREE.MathUtils.clamp(yawErr, -maxTurn, maxTurn));
       }
 
@@ -400,43 +1044,48 @@ export class NpcFleetSystem {
       npc.x += fwdX * npc.speed * dt;
       npc.z += fwdZ * npc.speed * dt;
 
-      // 3. Wave riding (heave, pitch, roll)
-      const cosY = Math.cos(npc.yaw);
-      const sinY = Math.sin(npc.yaw);
+      // 3. Wave riding (1-point heave when distant > 190m to save mobile CPU, 3-point pitch/roll when nearby)
+      const camDist = camera.position.distanceTo(npc.root.position);
       const centerWave = getWaveHeightAndNormal(npc.x, npc.z, elapsedSeconds, waveIntensity);
-      const bowWave = getWaveHeightAndNormal(
-        npc.x - sinY * 4.5,
-        npc.z - cosY * 4.5,
-        elapsedSeconds,
-        waveIntensity,
-      );
-      const stbdWave = getWaveHeightAndNormal(
-        npc.x + cosY * 1.9,
-        npc.z - sinY * 1.9,
-        elapsedSeconds,
-        waveIntensity,
-      );
+      let pitch = 0;
+      let roll = 0;
+      if (camDist < 190) {
+        const cosY = Math.cos(npc.yaw);
+        const sinY = Math.sin(npc.yaw);
+        const bowWave = getWaveHeightAndNormal(
+          npc.x - sinY * 4.5,
+          npc.z - cosY * 4.5,
+          elapsedSeconds,
+          waveIntensity,
+        );
+        const stbdWave = getWaveHeightAndNormal(
+          npc.x + cosY * 1.9,
+          npc.z - sinY * 1.9,
+          elapsedSeconds,
+          waveIntensity,
+        );
+        pitch = THREE.MathUtils.clamp(
+          Math.atan2(bowWave.height - centerWave.height, 4.5) * 0.72,
+          -0.26,
+          0.26,
+        );
+        roll = THREE.MathUtils.clamp(
+          Math.atan2(centerWave.height - stbdWave.height, 1.9) * 0.65,
+          -0.3,
+          0.3,
+        );
+      }
 
-      const pitch = THREE.MathUtils.clamp(Math.atan2(bowWave.height - centerWave.height, 4.5) * 0.72, -0.26, 0.26);
-      const roll = THREE.MathUtils.clamp(Math.atan2(centerWave.height - stbdWave.height, 1.9) * 0.65, -0.3, 0.3);
+      npc.root.position.set(npc.x, centerWave.height - 0.08, npc.z);
+      npc.root.rotation.set(pitch, npc.yaw, roll);
 
-      npc.rig.root.position.set(npc.x, centerWave.height - 0.08, npc.z);
-      npc.rig.root.rotation.set(pitch, npc.yaw, roll);
-      npc.rig.update(dt, elapsedSeconds, lighting);
-
-      // 4. Night Fishing Lamps & Ocean Glow Disc (ZERO PointLights!)
+      // 4. Independent Night Fishing Lamps & Ocean Glow Disc (ZERO PointLights!)
       const targetPower = npc.lightOn ? 1 : 0;
       npc.lightPower += (targetPower - npc.lightPower) * (1 - Math.exp(-3.5 * dt));
 
-      const emissiveIntensity = npc.lightPower * 3.0;
       this.tempLampColor.copy(WARM_LAMP_COLOR).lerp(COOL_LAMP_COLOR, 0.3);
-      for (const mesh of npc.rig.mounts.lightEmissiveMeshes) {
-        const mat = mesh.material;
-        if (mat instanceof THREE.MeshStandardMaterial) {
-          mat.emissive.copy(this.tempLampColor);
-          mat.emissiveIntensity = emissiveIntensity;
-        }
-      }
+      npc.lampBulbMat.emissive.copy(this.tempLampColor);
+      npc.lampBulbMat.emissiveIntensity = npc.lightPower * 3.0;
 
       const showHalos = npc.lightPower > 0.05;
       npc.rackHaloMat.opacity = npc.lightPower * (0.35 + 0.55 * nightFactor);
@@ -444,18 +1093,18 @@ export class NpcFleetSystem {
         sp.visible = showHalos;
       }
 
-      const waterGlowAlpha = npc.lightPower * nightFactor * 0.68;
+      const waterGlowAlpha = npc.lightPower * nightFactor * 0.65;
       if (waterGlowAlpha > 0.02) {
         npc.waterGlowDisc.visible = true;
         npc.waterGlowDisc.position.set(npc.x, centerWave.height + 0.12, npc.z);
-        npc.waterGlowDisc.scale.set(42, 1, 42);
+        npc.waterGlowDisc.scale.set(40, 1, 40);
         npc.waterGlowMat.opacity = waterGlowAlpha;
       } else {
         npc.waterGlowDisc.visible = false;
       }
 
-      // 5. Simulated compact purse-seine ring during FISHING_LIGHT_NET
-      if (npc.netVisible) {
+      // 5. Compact purse-seine ring during FISHING_LIGHT_NET (skip wave recalc if very far)
+      if (npc.netVisible && camDist < 260) {
         const posArr = npc.netLinePosAttr.array as Float32Array;
         const ringR = 16.5;
         for (let k = 0; k < NPC_NET_RING_VERTS; k++) {
@@ -474,8 +1123,7 @@ export class NpcFleetSystem {
         npc.netLine.visible = false;
       }
 
-      // 6. Nameplate distance visibility fade
-      const camDist = camera.position.distanceTo(npc.rig.root.position);
+      // 6. Floating Nameplate distance visibility & scaling
       npc.nameplateSprite.visible = camDist <= NAMEPLATE_VISIBLE_DIST;
       if (npc.nameplateSprite.visible) {
         const scaleFactor = THREE.MathUtils.clamp(camDist / 58, 0.82, 2.2);
@@ -483,57 +1131,80 @@ export class NpcFleetSystem {
       }
     }
 
-    // 7. Ambient NPC VHF Radio Messages every 2–3 minutes
-    this.radioTimerSec -= dt;
-    if (this.radioTimerSec <= 0) {
-      this.radioTimerSec = 128 + Math.random() * 52; // 2m08s .. 3m00s
-      this.emitAmbientNpcVhfMessage(weatherState, stormWarningSeconds, fishSystem);
+    // 7. Multi-turn Context-Aware Fisherman VHF Banter every ~70–115 seconds
+    this.banterTimerSec -= dt;
+    if (this.banterTimerSec <= 0 && this.scheduledVhfQueue.length === 0) {
+      this.banterTimerSec = 72 + Math.random() * 44;
+      this.scheduleContextualBanter({
+        weatherState,
+        stormWarningSeconds,
+        timeOfDayHours,
+        isNight: nightFactor > 0.42,
+        schoolReport: fishSystem.getRandomActiveSchoolReport(),
+        topPriceSpecies: this.findTopPricedSpecies(),
+      });
     }
   }
 
-  private emitAmbientNpcVhfMessage(
-    weatherState: WeatherStateId,
-    stormWarningSeconds: number,
-    fishSystem: FishSystem,
-  ): void {
-    if (!this.onNpcVhfMessage || this.entries.length === 0) return;
+  private scheduleContextualBanter(ctx: BanterContext): void {
+    if (!this.onNpcVhfMessage || this.entries.length < 2) return;
 
-    const speaker = this.entries[Math.floor(Math.random() * this.entries.length)];
-    let text: string;
+    // Pick 3 distinct active NPC captains for a natural multi-turn radio exchange
+    const shuffled = this.entries.map((e) => e.profile);
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = shuffled[i];
+      shuffled[i] = shuffled[j];
+      shuffled[j] = tmp;
+    }
+    const a = shuffled[0];
+    const b = shuffled[1] ?? shuffled[0];
+    const c = shuffled[2] ?? shuffled[0];
 
-    if (weatherState === 'STORM' || stormWarningSeconds > 0) {
-      const stormLines = [
-        'Gió giật mạnh lắm rồi bà con ơi, tranh thủ thu lưới chạy về cửa Lạch Quèn cho an toàn!',
-        'Ngoài khơi sóng bắt đầu dựng đầu bạc, anh em kiểm tra dầu với độ bền tàu nhé!',
-        'Mây đen kéo kín phía Bắc rồi, tàu tôi đang quay mũi về cảng Lạch Quèn đây!',
-      ];
-      text = stormLines[this.radioSeq % stormLines.length];
-    } else if (weatherState === 'RAIN') {
-      const rainLines = [
-        'Trời mưa rào nhưng cá ngừ con hay dạn tiếng máy lắm, ai còn dầu thì đánh nhanh một mẻ!',
-        'Mưa mù tầm nhìn hơi hẹp, anh em chạy giữ khoảng cách nhau trên Sonar nhé!',
-      ];
-      text = rainLines[this.radioSeq % rainLines.length];
+    // Weight script tags toward the current live ocean conditions
+    const preferredTags: BanterScript['tag'][] = [];
+    if (ctx.weatherState === 'STORM' || ctx.stormWarningSeconds > 0) {
+      preferredTags.push('storm', 'storm');
+    } else if (ctx.weatherState === 'RAIN') {
+      preferredTags.push('rain', 'fish');
+    } else if (ctx.isNight) {
+      preferredTags.push('night', 'night', 'fish', 'market');
     } else {
-      const report = fishSystem.getRandomActiveSchoolReport();
-      if (report) {
-        const templates = [
-          `Báo anh em: mới dò thấy đàn ${report.speciesName} dày ở ${report.bearingLabel}, cách cảng khoảng ${report.distanceFromPort}m!`,
-          `Ngoài ${report.bearingLabel} tầm ${report.distanceFromPort}m thấy ${report.speciesName} nổi tăm nhiều, bà con ra đánh đi!`,
-          `Tàu tôi vừa quét Sonar có luồng ${report.speciesName} ở ${report.bearingLabel} (~${report.distanceFromPort}m từ cảng Lạch Quèn).`,
-        ];
-        text = templates[this.radioSeq % templates.length];
-      } else {
-        text = 'Biển hôm nay êm quá bà con ơi, chúc các tàu ra khơi trúng đậm mẻ cá nhé!';
-      }
+      preferredTags.push('fish', 'market', 'general');
     }
 
+    let pool = BANTER_SCRIPTS.filter(
+      (s) => preferredTags.includes(s.tag) && s.id !== this.lastBanterScriptId,
+    );
+    if (pool.length === 0) {
+      pool = BANTER_SCRIPTS.filter((s) => s.id !== this.lastBanterScriptId);
+    }
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    this.lastBanterScriptId = chosen.id;
+
+    const lines = chosen.build(a, b, c, ctx);
+    let cumulativeDelay = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        // Natural 4–8 second pause between radio turns so players can read comfortably
+        cumulativeDelay += 4.2 + Math.random() * 3.6;
+      }
+      this.scheduledVhfQueue.push({
+        delaySec: cumulativeDelay,
+        speaker: lines[i].speaker,
+        text: lines[i].text,
+      });
+    }
+  }
+
+  private dispatchVhfLine(speaker: NpcProfile, text: string): void {
+    if (!this.onNpcVhfMessage) return;
     this.radioSeq++;
     this.onNpcVhfMessage({
       id: `npc_vhf_${Date.now()}_${this.radioSeq}`,
-      playerId: speaker.profile.id,
-      displayName: `${speaker.profile.displayName} (NPC)`,
-      boatCode: speaker.profile.boatCode,
+      playerId: speaker.id,
+      displayName: speaker.displayName,
+      boatCode: speaker.boatCode,
       text,
       timestamp: Date.now(),
       system: false,
@@ -577,17 +1248,30 @@ export class NpcFleetSystem {
   }
 
   private createNpcBoat(profile: NpcProfile): NpcBoatEntry {
-    const rig = createBoatVisualRig({ registrationNumber: profile.boatCode });
-    rig.root.traverse((obj) => {
+    // Cheap deep clone of scene hierarchy sharing ALL geometries & PBR CanvasTextures!
+    const root = this.sharedTemplateRig.root.clone(true);
+    const lampBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xfefce8,
+      emissive: 0xfff0b3,
+      emissiveIntensity: 0.15,
+      roughness: 0.18,
+      metalness: 0.05,
+    });
+
+    root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.castShadow = false;
         obj.receiveShadow = false;
+        if (obj.name.startsWith('fishing_lamp_bulb_')) {
+          obj.material = lampBulbMat;
+        }
       }
     });
-    rig.root.position.set(profile.spawnX, 0, profile.spawnZ);
-    rig.root.rotation.order = 'YXZ';
-    rig.root.rotation.y = profile.spawnYaw;
-    this.scene.add(rig.root);
+
+    root.position.set(profile.spawnX, 0, profile.spawnZ);
+    root.rotation.order = 'YXZ';
+    root.rotation.y = profile.spawnYaw;
+    this.scene.add(root);
 
     const nameplateTex = createNpcNameplateTexture(profile.boatCode, profile.displayName);
     const nameplateMat = new THREE.SpriteMaterial({
@@ -600,7 +1284,7 @@ export class NpcFleetSystem {
     nameplateSprite.position.set(0, 5.15, 1.9);
     nameplateSprite.scale.set(5.2, 1.04, 1);
     nameplateSprite.renderOrder = 5;
-    rig.root.add(nameplateSprite);
+    root.add(nameplateSprite);
 
     const rackHaloMat = new THREE.SpriteMaterial({
       map: this.sharedLampHaloTex,
@@ -616,7 +1300,7 @@ export class NpcFleetSystem {
       sp.position.set(sideX, 3.05, 0.2);
       sp.scale.set(4.5, 2.4, 1);
       sp.visible = false;
-      rig.root.add(sp);
+      root.add(sp);
       rackHalos.push(sp);
     }
 
@@ -652,11 +1336,12 @@ export class NpcFleetSystem {
 
     return {
       profile,
-      rig,
+      root,
+      lampBulbMat,
       x: profile.spawnX,
       z: profile.spawnZ,
       yaw: profile.spawnYaw,
-      speed: 3.2,
+      speed: 3.4,
       phase: profile.initialPhase,
       phaseTimer: 0,
       groundIdx: 0,
@@ -682,11 +1367,12 @@ export class NpcFleetSystem {
   }
 
   private disposeEntry(entry: NpcBoatEntry): void {
-    this.scene.remove(entry.rig.root);
+    this.scene.remove(entry.root);
     this.scene.remove(entry.waterGlowDisc);
     this.scene.remove(entry.netLine);
 
-    entry.rig.dispose();
+    // Do NOT dispose sharedTemplateRig geometries/textures here — only per-NPC resources!
+    entry.lampBulbMat.dispose();
     entry.nameplateTex.dispose();
     entry.nameplateMat.dispose();
     entry.rackHaloMat.dispose();
@@ -700,6 +1386,8 @@ export class NpcFleetSystem {
       const removed = this.entries.pop();
       if (removed) this.disposeEntry(removed);
     }
+    this.scheduledVhfQueue.length = 0;
+    this.sharedTemplateRig.dispose();
     this.sharedLampHaloTex.dispose();
     this.sharedWaterGlowTex.dispose();
     this.sharedWaterGlowGeo.dispose();
