@@ -756,10 +756,17 @@ export class GameEngine {
     if (!active) {
       this.remoteBoatsManager.clearAll();
       this.npcFleetSystem.syncTargetNpcCount(0);
+      this.npcFleetSystem.setBanterHostEnabled(true);
     } else {
       this.npcFleetSystem.syncTargetNpcCount(this.remoteBoatsManager.getRemoteCount());
     }
     this.telemetryDirty = true;
+  }
+
+  /** Sets whether this client is the elected Multiplayer Host for ambient NPC VHF banter scripts. */
+  public setNpcBanterHostEnabled(enabled: boolean): void {
+    if (this.disposed) return;
+    this.npcFleetSystem.setBanterHostEnabled(enabled);
   }
 
   /** Applies a 10 Hz WORLD_SNAPSHOT from the Quarkus WebSocket server (remote boats + shared clock/weather). */

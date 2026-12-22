@@ -222,6 +222,24 @@ const INITIAL_METRICS: EngineMetrics = {
   npcLeaderboard: [],
 };
 
+/**
+ * Deterministic leader election for synchronized Multiplayer NPC VHF banter:
+ * Returns true if this client's `playerId` is lexicographically smallest among all online players
+ * (or when playing Offline / solo). Only the elected leader runs ambient multi-turn banter scripts.
+ */
+function isElectedBanterHost(myPlayerId: number | null, remotePlayerIds: readonly number[]): boolean {
+  if (myPlayerId === null) return true;
+  const myKey = String(myPlayerId);
+  for (let i = 0; i < remotePlayerIds.length; i++) {
+    const rid = remotePlayerIds[i];
+    if (rid === myPlayerId) continue;
+    if (String(rid) < myKey) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
@@ -580,6 +598,11 @@ export function App() {
           setChatUnreadCount((c) => Math.min(99, c + 1));
         }
         engineRef.current?.playVhfChatSquelch();
+        // When Online, relay this NPC message so every other online player sees the exact same line!
+        const mpClient = multiplayerClientRef.current;
+        if (mpClient?.isConnected()) {
+          mpClient.sendNpcVhfChat(msg.boatCode, msg.displayName, msg.text);
+        }
       },
       onTripSummary: (summary) => {
         setTripSummary(summary);
@@ -674,6 +697,7 @@ export function App() {
           setServerWakeStatus('online');
         } else {
           setOnlineRemotePlayerIds([]);
+          engineRef.current?.setNpcBanterHostEnabled(true);
           voiceChatRef.current?.clearPlaybackQueue();
           setIncomingTradeInvite(null);
           setPendingTradeInfo(null);
@@ -695,7 +719,9 @@ export function App() {
           onlineCount: snapshot.onlineCount,
           remoteCount: snapshot.players.length,
         }));
-        setOnlineRemotePlayerIds(snapshot.players.map((p) => p.playerId));
+        const remoteIds = snapshot.players.map((p) => p.playerId);
+        setOnlineRemotePlayerIds(remoteIds);
+        eng?.setNpcBanterHostEnabled(isElectedBanterHost(myId, remoteIds));
       },
       onPlayerJoin: (ev) => {
         engineRef.current?.notifySystemAlert(
@@ -786,6 +812,7 @@ export function App() {
         setChatMessages(messages.slice(-40));
       },
       onChatMessage: (msg) => {
+        // Strictly display real players' chat messages without triggering local NPC replies on other machines!
         setChatMessages((prev) => [...prev.slice(-39), msg]);
         if (!chatOpenRef.current) {
           setChatUnreadCount((c) => Math.min(99, c + 1));
@@ -794,6 +821,22 @@ export function App() {
         if (msg.system || myId === null || msg.playerId !== myId) {
           engineRef.current?.playVhfChatSquelch();
         }
+      },
+      onNpcVhfChat: (pkt) => {
+        const relayedMsg: VhfChatMessage = {
+          id: `remote_npc_vhf_${pkt.timestamp}_${Math.random().toString(36).slice(2, 6)}`,
+          playerId: -999,
+          displayName: pkt.displayName,
+          boatCode: pkt.boatCode,
+          text: pkt.message,
+          timestamp: pkt.timestamp,
+          system: false,
+        };
+        setChatMessages((prev) => [...prev.slice(-39), relayedMsg]);
+        if (!chatOpenRef.current) {
+          setChatUnreadCount((c) => Math.min(99, c + 1));
+        }
+        engineRef.current?.playVhfChatSquelch();
       },
       onSessionRejected: (code) => {
         engineRef.current?.setMultiplayerActive(false);

@@ -274,6 +274,9 @@ public class WorldRoomRegistry {
             // --- VHF Channel 16 Community Text Chat (Step 6C) ---
             case "CHAT_SEND" -> handleChatSend(client, root, nowMs);
 
+            // --- Synchronized NPC VHF Radio Chat Relay ---
+            case "npc_vhf_chat" -> handleNpcVhfChatRelay(client, root, nowMs);
+
             // --- Walkie-Talkie VHF Audio Broadcast over WebSocket ---
             case "vhf_audio" -> handleVhfAudioBroadcast(client, root);
             case "VOICE_SPEAKING" -> handleVoiceSpeaking(client, root);
@@ -324,6 +327,41 @@ public class WorldRoomRegistry {
 
         vhfChatService.appendMessage(chatMsg);
         broadcastEventAll(chatMsg.toString());
+    }
+
+    /** Relays an NPC fisherman VHF radio message to all other online players (excludes sender to avoid duplicates). */
+    private void handleNpcVhfChatRelay(ActiveClient sender, JsonNode root, long nowMs) {
+        String rawMessage = root.path("message").asText("");
+        String cleanedMessage = rawMessage.trim().replaceAll("\\s+", " ");
+        if (cleanedMessage.isEmpty()) {
+            return;
+        }
+        if (cleanedMessage.length() > 240) {
+            cleanedMessage = cleanedMessage.substring(0, 240);
+        }
+
+        String boatCode = root.path("boatCode").asText("NA-90214-TS").trim();
+        if (boatCode.isEmpty()) {
+            boatCode = "NA-90214-TS";
+        } else if (boatCode.length() > 24) {
+            boatCode = boatCode.substring(0, 24);
+        }
+
+        String displayName = root.path("displayName").asText("Ngư dân Lạch Quèn").trim();
+        if (displayName.isEmpty()) {
+            displayName = "Ngư dân Lạch Quèn";
+        } else if (displayName.length() > 48) {
+            displayName = displayName.substring(0, 48);
+        }
+
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("type", "npc_vhf_chat");
+        out.put("boatCode", boatCode);
+        out.put("displayName", displayName);
+        out.put("message", cleanedMessage);
+        out.put("timestamp", nowMs);
+
+        broadcastEventExcept(sender.playerId, out.toString());
     }
 
     /** Persists and broadcasts a system VHF Channel 16 notice (new arrival, storm alert, big catch >= 500kg). */

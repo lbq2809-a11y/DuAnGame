@@ -269,6 +269,7 @@ interface ScheduledVhfItem {
   delaySec: number;
   speaker: NpcProfile;
   text: string;
+  source: 'banter' | 'reply';
 }
 
 interface BanterContext {
@@ -583,6 +584,7 @@ export class NpcFleetSystem {
   private readonly tempLampColor = new THREE.Color();
 
   // Multi-turn VHF Banter & Interactive Chat Scheduler
+  private banterHostEnabled = true;
   private banterTimerSec = 28; // First lively conversation arrives quickly (~28s in)
   private lastBanterScriptId = '';
   private achievementReplyCooldown = 0;
@@ -637,6 +639,25 @@ export class NpcFleetSystem {
 
   public setOnNpcVhfMessage(cb: (msg: VhfChatMessage) => void): void {
     this.onNpcVhfMessage = cb;
+  }
+
+  /**
+   * Controls whether this client acts as the single Multiplayer Banter Host.
+   * When multiple players are Online, only the client with the lowest lexicographical `playerId`
+   * runs the multi-turn banter clock and broadcasts lines via `npc_vhf_chat`; others pause banter
+   * and display relayed lines cleanly without duplication.
+   */
+  public setBanterHostEnabled(enabled: boolean): void {
+    if (this.banterHostEnabled === enabled) return;
+    this.banterHostEnabled = enabled;
+    if (!enabled) {
+      // Cancel pending ambient banter turns so non-host clients never emit overlapping scripts
+      for (let i = this.scheduledVhfQueue.length - 1; i >= 0; i--) {
+        if (this.scheduledVhfQueue[i].source === 'banter') {
+          this.scheduledVhfQueue.splice(i, 1);
+        }
+      }
+    }
   }
 
   public getNpcCount(): number {
@@ -738,6 +759,7 @@ export class NpcFleetSystem {
       delaySec: 2.1 + Math.random() * 1.4,
       speaker,
       text,
+      source: 'reply',
     });
   }
 
@@ -840,6 +862,7 @@ export class NpcFleetSystem {
       delaySec: 2.0 + Math.random() * 2.0,
       speaker,
       text: reply,
+      source: 'reply',
     });
   }
 
@@ -918,6 +941,9 @@ export class NpcFleetSystem {
       item.delaySec -= dt;
       if (item.delaySec <= 0) {
         this.scheduledVhfQueue.splice(q, 1);
+        if (item.source === 'banter' && !this.banterHostEnabled) {
+          continue;
+        }
         this.dispatchVhfLine(item.speaker, item.text);
       }
     }
@@ -1131,18 +1157,20 @@ export class NpcFleetSystem {
       }
     }
 
-    // 7. Multi-turn Context-Aware Fisherman VHF Banter every ~70–115 seconds
-    this.banterTimerSec -= dt;
-    if (this.banterTimerSec <= 0 && this.scheduledVhfQueue.length === 0) {
-      this.banterTimerSec = 72 + Math.random() * 44;
-      this.scheduleContextualBanter({
-        weatherState,
-        stormWarningSeconds,
-        timeOfDayHours,
-        isNight: nightFactor > 0.42,
-        schoolReport: fishSystem.getRandomActiveSchoolReport(),
-        topPriceSpecies: this.findTopPricedSpecies(),
-      });
+    // 7. Multi-turn Context-Aware Fisherman VHF Banter every ~70–115s (Host / Offline only!)
+    if (this.banterHostEnabled) {
+      this.banterTimerSec -= dt;
+      if (this.banterTimerSec <= 0 && this.scheduledVhfQueue.length === 0) {
+        this.banterTimerSec = 72 + Math.random() * 44;
+        this.scheduleContextualBanter({
+          weatherState,
+          stormWarningSeconds,
+          timeOfDayHours,
+          isNight: nightFactor > 0.42,
+          schoolReport: fishSystem.getRandomActiveSchoolReport(),
+          topPriceSpecies: this.findTopPricedSpecies(),
+        });
+      }
     }
   }
 
@@ -1193,6 +1221,7 @@ export class NpcFleetSystem {
         delaySec: cumulativeDelay,
         speaker: lines[i].speaker,
         text: lines[i].text,
+        source: 'banter',
       });
     }
   }

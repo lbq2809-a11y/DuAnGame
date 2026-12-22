@@ -41,6 +41,13 @@ export interface VhfAudioPacket {
   audioBase64: string;
 }
 
+export interface NpcVhfChatPacket {
+  boatCode: string;
+  displayName: string;
+  message: string;
+  timestamp: number;
+}
+
 export interface VoiceSpeakingEvent {
   playerId: number;
   boatCode: string;
@@ -124,6 +131,7 @@ export interface MultiplayerClientCallbacks {
   onTradeError?: (message: string) => void;
   onChatMessage?: (message: VhfChatMessage) => void;
   onChatHistory?: (messages: VhfChatMessage[]) => void;
+  onNpcVhfChat?: (packet: NpcVhfChatPacket) => void;
   onSessionRejected?: (code: number, reason: string) => void;
 }
 
@@ -423,6 +431,17 @@ export class MultiplayerClient {
     this.sendRawJson({ type: 'CHAT_SEND', text: trimmed.slice(0, 160) });
   }
 
+  public sendNpcVhfChat(boatCode: string, displayName: string, message: string): void {
+    const cleaned = message.trim();
+    if (!cleaned) return;
+    this.sendRawJson({
+      type: 'npc_vhf_chat',
+      boatCode: boatCode.trim().slice(0, 24),
+      displayName: displayName.trim().slice(0, 48),
+      message: cleaned.slice(0, 240),
+    });
+  }
+
   private sendRawJson(payload: Record<string, unknown>): void {
     if (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) return;
     try {
@@ -675,6 +694,24 @@ export class MultiplayerClient {
     } else if (type === 'CHAT_MSG') {
       const msg = parseChatMessage(parsed);
       if (msg) this.callbacks.onChatMessage?.(msg);
+    } else if (type === 'npc_vhf_chat') {
+      const message = typeof parsed.message === 'string' ? parsed.message.trim() : '';
+      if (message.length > 0) {
+        const boatCode =
+          typeof parsed.boatCode === 'string' && parsed.boatCode.trim().length > 0
+            ? parsed.boatCode.trim()
+            : 'NA-90214-TS';
+        const displayName =
+          typeof parsed.displayName === 'string' && parsed.displayName.trim().length > 0
+            ? parsed.displayName.trim()
+            : 'Ngư dân Lạch Quèn';
+        this.callbacks.onNpcVhfChat?.({
+          boatCode,
+          displayName,
+          message,
+          timestamp: Number(parsed.timestamp) || Date.now(),
+        });
+      }
     } else if (type === 'CHAT_HISTORY') {
       const rawArr = Array.isArray(parsed.messages) ? parsed.messages : [];
       const history: VhfChatMessage[] = [];
