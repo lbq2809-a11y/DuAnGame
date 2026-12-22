@@ -458,7 +458,7 @@ export class WeatherSystem {
         this.lightningCooldown = Math.min(this.lightningCooldown, 2.2);
         this.callbacks.onWeatherAlert?.(
           'danger',
-          '⛈️ Giông bão đã đổ bộ ngư trường! Sóng lớn & gió giật mạnh — Giảm ga hoặc vào Cảng Lạch Quèn trú bão!',
+          '⛈️ Giông bão đã đổ bộ ngư trường! Sóng lớn & gió giật mạnh — Giảm ga hoặc vào Cảng cá Quỳnh Lập trú bão!',
         );
       } else if (weather === 'RAIN') {
         this.callbacks.onWeatherAlert?.(
@@ -497,7 +497,7 @@ export class WeatherSystem {
         this.beginTransitionTo('STORM', NATURAL_TRANSITION_SEC);
         this.callbacks.onWeatherAlert?.(
           'danger',
-          '⛈️ Giông bão đã đổ bộ! Sóng lớn & gió giật mạnh — Giảm ga hoặc vào Cảng Lạch Quèn trú bão!',
+          '⛈️ Giông bão đã đổ bộ! Sóng lớn & gió giật mạnh — Giảm ga hoặc vào Cảng cá Quỳnh Lập trú bão!',
         );
       }
     } else {

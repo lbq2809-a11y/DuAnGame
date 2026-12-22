@@ -43,7 +43,7 @@ export function LeaderboardModal({
     async (by: 'money' | 'catch') => {
       if (!authToken) {
         setRemoteData(null);
-        setOfflineNote('Chế độ Offline · Thi đua cùng 8 thuyền trưởng địa phương Lạch Quèn');
+        setOfflineNote('Chế độ Offline · Thi đua cùng 8 thuyền trưởng địa phương Quỳnh Lập');
         setLoading(false);
         return;
       }
@@ -145,7 +145,7 @@ export function LeaderboardModal({
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-r from-amber-950/55 to-sky-950/45 px-3 py-2.5 md:px-5 md:py-3">
           <div className="min-w-0">
             <div className="text-[9px] font-bold tracking-wider text-amber-300 uppercase md:text-[10px]">
-              Ngư Trường Lạch Quèn
+              Ngư Trường Quỳnh Lập
             </div>
             <h2 className="truncate text-sm font-black text-white md:text-base">
               🏆 Bảng Xếp Hạng Ngư Dân
@@ -207,7 +207,7 @@ export function LeaderboardModal({
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="text-amber-300">⚓</span>
-                Tàu địa phương
+                Tàu địa phương Quỳnh Lập
               </span>
             </div>
             {offlineNote && <span className="truncate text-sky-300/85">{offlineNote}</span>}
@@ -257,7 +257,7 @@ export function LeaderboardModal({
                           )}
                           {entry.isNpc && (
                             <span
-                              title="Tàu cá địa phương Lạch Quèn"
+                              title="Tàu cá địa phương Quỳnh Lập"
                               className="shrink-0 text-[10px] text-amber-300/85"
                             >
                               ⚓
@@ -324,7 +324,7 @@ export function LeaderboardModal({
             </div>
           ) : (
             <div className="text-center text-[11px] text-slate-400">
-              Ra khơi đánh cá để ghi tên lên Bảng xếp hạng Lạch Quèn!
+              Ra khơi đánh cá để ghi tên lên Bảng xếp hạng Quỳnh Lập!
             </div>
           )}
         </div>

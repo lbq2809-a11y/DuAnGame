@@ -28,7 +28,12 @@ const SPECIES_LABELS: Record<FishSpeciesId, string> = {
   ca_ngu: 'Cá ngừ con',
 };
 
-type NpcPhase = 'SAILING_TO_GROUNDS' | 'FISHING_LIGHT_NET' | 'RETURNING_TO_PORT' | 'HARBOR_PAUSE';
+type NpcPhase =
+  | 'SAILING_TO_GROUNDS'
+  | 'FISHING_LIGHT_NET'
+  | 'RETURNING_TO_PORT'
+  | 'HARBOR_PAUSE'
+  | 'RESCUING_PLAYER';
 type NpcZone = 'near' | 'mid' | 'offshore';
 type NpcWealthTier = 'rookie' | 'mid' | 'veteran';
 
@@ -53,7 +58,7 @@ interface NpcProfile {
 /**
  * 8 authentic Nghệ An NPC fishing vessels spanning 3 sea zones (near channel, mid-range, offshore)
  * and 3 balanced wealth tiers (2 rookies 3.5–6M, 3 mid 10–25M, 3 veterans 40–85M) for engaging
- * Leaderboard climbing and lively traffic entering/leaving Lạch Quèn port at all times.
+ * Leaderboard climbing and lively traffic entering/leaving Cảng cá Quỳnh Lập at all times.
  */
 const NPC_PROFILES: readonly NpcProfile[] = [
   {
@@ -342,8 +347,8 @@ const BANTER_SCRIPTS: readonly BanterScript[] = [
     tag: 'storm',
     build: (a, b, c) => [
       { speaker: a, text: 'Gió giật mạnh lắm rồi bà con ơi! Sóng dựng đầu bạc hết cả rồi, tranh thủ thu lưới đi!' },
-      { speaker: b, text: `Tui đang kéo vội mẻ cuối rồi quay mũi chạy thẳng về cửa Lạch Quèn đây ${a.shortName}!` },
-      { speaker: c, text: 'Ai vỏ tàu dưới 50% đừng chạy hết ga đâm sóng nghe, kẻo nứt ván lại phải gọi SAR-37 kéo về!' },
+      { speaker: b, text: `Tui đang kéo vội mẻ cuối rồi quay mũi chạy thẳng về Cửa biển Quỳnh Lập đây ${a.shortName}!` },
+      { speaker: c, text: 'Ai vỏ tàu dưới 50% đừng chạy hết ga đâm sóng nghe, kẻo nứt ván lại phải bật SOS gọi cứu hộ!' },
     ],
   },
   {
@@ -351,7 +356,7 @@ const BANTER_SCRIPTS: readonly BanterScript[] = [
     tag: 'storm',
     build: (a, b) => [
       { speaker: a, text: 'Chớp rạch ngang trời ghê quá trời đất! Các tàu ngoài khơi giữ vững tay lái hướng về hải đăng nhé!' },
-      { speaker: b, text: `Thấy tia đèn hải đăng Lạch Quèn quét rồi ${a.shortName} ơi, ráng bám luồng phao mà vô bến an toàn!` },
+      { speaker: b, text: `Thấy tia đèn hải đăng Cảng cá Quỳnh Lập quét rồi ${a.shortName} ơi, ráng bám luồng phao mà vô bến an toàn!` },
     ],
   },
   {
@@ -374,7 +379,7 @@ const BANTER_SCRIPTS: readonly BanterScript[] = [
         ? `${ctx.topPriceSpecies.price.toLocaleString('vi-VN')} đ/kg`
         : 'giá cao lắm';
       return [
-        { speaker: a, text: `Mới nghe thương lái trong chợ Lạch Quèn báo hôm nay ${spName} đang thu mua tới ${priceText} lận!` },
+        { speaker: a, text: `Mới nghe thương lái trong Chợ cá Quỳnh Lập báo hôm nay ${spName} đang thu mua tới ${priceText} lận!` },
         { speaker: b, text: `Thiệt không ${a.shortName}? Thế để tui ráng săn thêm mẻ nữa rồi vô bến chốt đơn luôn!` },
         { speaker: c, text: 'Nhớ giữ đủ đá lạnh trong hầm nha, độ tươi trên 95% còn được thưởng thêm 5% giá nữa đó!' },
       ];
@@ -386,7 +391,7 @@ const BANTER_SCRIPTS: readonly BanterScript[] = [
     build: (a, b, _c, ctx) => {
       const spName = ctx.topPriceSpecies?.name ?? 'Cá nục';
       return [
-        { speaker: a, text: `Chợ cá Lạch Quèn sáng nay đông nghẹt người cân hàng, ${spName} lên bờ bao nhiêu hết bấy nhiêu.` },
+        { speaker: a, text: `Chợ cá Quỳnh Lập sáng nay đông nghẹt người cân hàng, ${spName} lên bờ bao nhiêu hết bấy nhiêu.` },
         { speaker: b, text: 'Tuyệt vời! Chuyến này vô bán xong tui vào xưởng nâng cấp cái hầm cá cho rộng hơn.' },
       ];
     },
@@ -447,7 +452,7 @@ const BANTER_SCRIPTS: readonly BanterScript[] = [
     id: 'general_1',
     tag: 'general',
     build: (a, b, c) => [
-      { speaker: a, text: 'Sáng nay biển Lạch Quèn êm như mặt gương, nghe tiếng máy tàu nổ giòn tan thích ghê!' },
+      { speaker: a, text: 'Sáng nay biển Quỳnh Lập êm như mặt gương, nghe tiếng máy tàu nổ giòn tan thích ghê!' },
       { speaker: b, text: `Thời tiết đẹp thế này mà không đánh đầy hầm cá thì phí lắm ${a.shortName} ơi!` },
       { speaker: c, text: 'Chiều nay vô bến ai trúng quả đậm nhớ mời anh em chầu nước chè xanh ngoài cầu cảng nghe!' },
     ],
@@ -557,6 +562,9 @@ export interface NpcFleetUpdateInput {
   lighting: SkyLightingState;
   playerX: number;
   playerZ: number;
+  localBoatCode: string;
+  localSosActive: boolean;
+  localSosElapsedSec: number;
   weatherState: WeatherStateId;
   stormWarningSeconds: number;
   fishSystem: FishSystem;
@@ -592,6 +600,7 @@ export class NpcFleetSystem {
   private radioSeq = 0;
   private readonly scheduledVhfQueue: ScheduledVhfItem[] = [];
   private onNpcVhfMessage?: (msg: VhfChatMessage) => void;
+  private onNpcRescuedPlayer?: (npcBoatCode: string, npcName: string) => void;
 
   // Snapshot of latest live context so chat replies can cite real fish/weather/prices
   private lastFishSystem: FishSystem | null = null;
@@ -639,6 +648,28 @@ export class NpcFleetSystem {
 
   public setOnNpcVhfMessage(cb: (msg: VhfChatMessage) => void): void {
     this.onNpcVhfMessage = cb;
+  }
+
+  public setOnNpcRescuedPlayer(cb: (npcBoatCode: string, npcName: string) => void): void {
+    this.onNpcRescuedPlayer = cb;
+  }
+
+  /** Returns live telemetry if an NPC vessel is currently en route to rescue the local player's SOS. */
+  public getActiveRescuerInfo(
+    playerX: number,
+    playerZ: number,
+  ): { boatCode: string; displayName: string; distanceMeters: number } | null {
+    for (let i = 0; i < this.entries.length; i++) {
+      const npc = this.entries[i];
+      if (npc.phase === 'RESCUING_PLAYER') {
+        return {
+          boatCode: npc.profile.boatCode,
+          displayName: npc.profile.displayName,
+          distanceMeters: Math.hypot(npc.x - playerX, npc.z - playerZ),
+        };
+      }
+    }
+    return null;
   }
 
   /**
@@ -750,7 +781,7 @@ export class NpcFleetSystem {
       const bigLines = [
         `Chà, tàu ${playerBoatCode} trúng quả đậm ${totalKg.toLocaleString('vi-VN')} kg rồi nha, vô bờ khao anh em đi!`,
         `Nhìn từ xa thấy tàu ${playerBoatCode} kéo mẻ ${totalKg.toLocaleString('vi-VN')} kg cá trắng mặt nước luôn kìa, bội thu quá!`,
-        `Quá đỉnh tàu ${playerBoatCode} ơi! Một mẻ ${totalKg.toLocaleString('vi-VN')} kg thế này về chợ Lạch Quèn cầm chắc tiền chục triệu!`,
+        `Quá đỉnh tàu ${playerBoatCode} ơi! Một mẻ ${totalKg.toLocaleString('vi-VN')} kg thế này về Chợ cá Quỳnh Lập cầm chắc tiền chục triệu!`,
       ];
       text = bigLines[Math.floor(Math.random() * bigLines.length)];
     }
@@ -808,7 +839,7 @@ export class NpcFleetSystem {
       norm.includes('gio')
     ) {
       if (this.lastWeatherState === 'STORM' || this.lastStormWarningSec > 0) {
-        reply = `Thời tiết xấu lắm rồi ${playerBoatCode} ơi, gió giật sóng lớn, tranh thủ chạy về cảng Lạch Quèn trú cho chắc ăn!`;
+        reply = `Thời tiết xấu lắm rồi ${playerBoatCode} ơi, gió giật sóng lớn, tranh thủ chạy về Cảng cá Quỳnh Lập trú cho chắc ăn!`;
       } else if (this.lastWeatherState === 'RAIN') {
         reply = `Đang có mưa rào nhẹ ${playerBoatCode} ạ, sóng hơi nhấp nhô chút nhưng cá ngừ lại chịu nổi sát mặt lắm đó!`;
       } else {
@@ -823,7 +854,7 @@ export class NpcFleetSystem {
     ) {
       const best = this.findTopPricedSpecies();
       if (best) {
-        reply = `Hôm nay chợ Lạch Quèn đang thu mua ${best.name} cao nhất tầm ${best.price.toLocaleString('vi-VN')} đ/kg đó ${playerBoatCode}, nhớ giữ đá lạnh cho cá tươi nhé!`;
+        reply = `Hôm nay Chợ cá Quỳnh Lập đang thu mua ${best.name} cao nhất tầm ${best.price.toLocaleString('vi-VN')} đ/kg đó ${playerBoatCode}, nhớ giữ đá lạnh cho cá tươi nhé!`;
       } else {
         reply = `Giá cá trong cảng đổi vào 6 giờ sáng mỗi ngày đó ${playerBoatCode}, giữ độ tươi trên 95% còn được cộng thêm 5% giá!`;
       }
@@ -834,7 +865,7 @@ export class NpcFleetSystem {
       norm.includes('cuu') ||
       norm.includes('sua')
     ) {
-      reply = `Nếu lỡ cạn dầu hay hư vỏ ngoài khơi cứ bấm nút VHF 16 gọi tàu cứu hộ SAR-37 ra hỗ trợ liền nha ${playerBoatCode}!`;
+      reply = `Nếu lỡ cạn dầu hay hư vỏ ngoài khơi cứ bấm nút SOS trên VHF 16, anh em Quỳnh Lập chạy qua ứng cứu liền nha ${playerBoatCode}!`;
     } else if (
       norm.includes('chao') ||
       norm.includes('alo') ||
@@ -845,14 +876,14 @@ export class NpcFleetSystem {
     ) {
       const greetings = [
         `Chào thuyền trưởng ${playerBoatCode} nha! Chúc bác chuyến này ra khơi thuận buồm xuôi gió, đầy ắp hầm cá!`,
-        `Alo nghe rõ tàu ${playerBoatCode}! Hôm nay anh em Lạch Quèn ra khơi đông vui quá, cùng cố gắng nha!`,
+        `Alo nghe rõ tàu ${playerBoatCode}! Hôm nay anh em Quỳnh Lập ra khơi đông vui quá, cùng cố gắng nha!`,
         `Chào ${playerBoatCode}! Cứ bám Sonar mà vây lưới, cần hỏi bãi cá hay giá chợ cứ hú kênh 16 nhé!`,
       ];
       reply = greetings[Math.floor(Math.random() * greetings.length)];
     } else {
       const genericReplies = [
         `Nghe rõ rồi ${playerBoatCode} ơi! Tàu ${speaker.boatCode} tui cũng đang quần thảo ngoài này, chúc bác trúng mẻ lớn nha!`,
-        `Chuẩn luôn ${playerBoatCode} ạ! Lát vô cảng Lạch Quèn bán cá xong anh em giao lưu nước chè nhé!`,
+        `Chuẩn luôn ${playerBoatCode} ạ! Lát vô Cảng cá Quỳnh Lập bán cá xong anh em giao lưu nước chè nhé!`,
         `Ok bác ${playerBoatCode}, giữ liên lạc kênh 16 nha, có đàn cá lớn nào tui hú liền!`,
       ];
       reply = genericReplies[Math.floor(Math.random() * genericReplies.length)];
@@ -912,6 +943,9 @@ export class NpcFleetSystem {
       lighting,
       playerX,
       playerZ,
+      localBoatCode,
+      localSosActive,
+      localSosElapsedSec,
       weatherState,
       stormWarningSeconds,
       fishSystem,
@@ -953,19 +987,71 @@ export class NpcFleetSystem {
     // Animate shared flag & contact-foam shader ONCE per frame for ALL 8 cloned NPC vessels!
     this.sharedTemplateRig.update(dt, elapsedSeconds, lighting);
 
+    // Dispatch nearest NPC boat after 5s of active local SOS if no real player rescued yet
+    if (localSosActive && localSosElapsedSec >= 5.0) {
+      let hasRescuer = false;
+      for (let i = 0; i < this.entries.length; i++) {
+        if (this.entries[i].phase === 'RESCUING_PLAYER') {
+          hasRescuer = true;
+          break;
+        }
+      }
+      if (!hasRescuer && this.entries.length > 0) {
+        let nearestNpc = this.entries[0];
+        let bestDist = Infinity;
+        for (let i = 0; i < this.entries.length; i++) {
+          const d = Math.hypot(this.entries[i].x - playerX, this.entries[i].z - playerZ);
+          if (d < bestDist) {
+            bestDist = d;
+            nearestNpc = this.entries[i];
+          }
+        }
+        nearestNpc.phase = 'RESCUING_PLAYER';
+        nearestNpc.phaseTimer = 0;
+        nearestNpc.netVisible = false;
+        this.dispatchVhfLine(
+          nearestNpc.profile,
+          `Giữ vững tay lái nhé ${localBoatCode}, ${nearestNpc.profile.displayName} đang bẻ lái qua tiếp dầu ứng cứu liền!`,
+        );
+      }
+    }
+
     const nightFactor = lighting.nightFactor;
 
     for (let i = 0; i < this.entries.length; i++) {
       const npc = this.entries[i];
       npc.phaseTimer += dt;
 
-      // 1. Autonomous zone state machine
+      // 1. Autonomous zone state machine (+ SOS Player Rescue state!)
       const ground = npc.profile.grounds[npc.groundIdx];
       let desiredSpeed = 3.8;
       let goalX = npc.targetX;
       let goalZ = npc.targetZ;
 
-      if (npc.phase === 'SAILING_TO_GROUNDS') {
+      if (npc.phase === 'RESCUING_PLAYER') {
+        if (!localSosActive) {
+          // Player cancelled SOS or another real player rescued them first -> resume fishing
+          npc.phase = 'SAILING_TO_GROUNDS';
+          npc.phaseTimer = 0;
+        } else {
+          goalX = playerX;
+          goalZ = playerZ;
+          const distToPlayer = Math.hypot(playerX - npc.x, playerZ - npc.z);
+          desiredSpeed = distToPlayer > 52 ? 5.8 : 4.2;
+          npc.lightOn = nightFactor > 0.3;
+          npc.netVisible = false;
+
+          if (distToPlayer <= 45) {
+            this.onNpcRescuedPlayer?.(npc.profile.boatCode, npc.profile.displayName);
+            this.dispatchVhfLine(
+              npc.profile,
+              `Đã tiếp 40% dầu & gia cố tạm 40% vỏ cho tàu ${localBoatCode} rồi nha! Tranh thủ chạy về Cảng cá Quỳnh Lập sớm nghe!`,
+            );
+            npc.phase = 'SAILING_TO_GROUNDS';
+            npc.phaseTimer = 0;
+          }
+        }
+      } else if (npc.phase === 'SAILING_TO_GROUNDS') {
         goalX = ground.x;
         goalZ = ground.z;
         desiredSpeed = npc.profile.zone === 'offshore' ? 4.8 : 4.2;
@@ -1003,11 +1089,11 @@ export class NpcFleetSystem {
         if (Math.hypot(goalX - npc.x, goalZ - npc.z) < 17) {
           npc.phase = 'HARBOR_PAUSE';
           npc.phaseTimer = 0;
-          // Award simulated catch revenue when an NPC vessel returns to Lạch Quèn port!
+          // Award simulated catch revenue when an NPC vessel returns to Cảng cá Quỳnh Lập!
           this.awardNpcSimulatedTrip(npc.profile);
         }
       } else {
-        // HARBOR_PAUSE outside Lạch Quèn berth before departing again
+        // HARBOR_PAUSE outside Cảng cá Quỳnh Lập berth before departing again
         desiredSpeed = 0.0;
         npc.lightOn = false;
         npc.netVisible = false;
@@ -1020,7 +1106,7 @@ export class NpcFleetSystem {
         }
       }
 
-      // 2. Smooth steering + collision avoidance from player boat, sibling NPCs & Lạch Quèn pier
+      // 2. Smooth steering + collision avoidance from player boat, sibling NPCs & Cảng cá Quỳnh Lập pier
       let steerX = goalX - npc.x;
       let steerZ = goalZ - npc.z;
       const goalDist = Math.hypot(steerX, steerZ);
@@ -1032,7 +1118,7 @@ export class NpcFleetSystem {
       const dxP = npc.x - playerX;
       const dzP = npc.z - playerZ;
       const distP = Math.hypot(dxP, dzP);
-      if (distP > 0.1 && distP < 30) {
+      if (npc.phase !== 'RESCUING_PLAYER' && distP > 0.1 && distP < 30) {
         const weight = ((30 - distP) / 30) * 1.9;
         steerX += (dxP / distP) * weight;
         steerZ += (dzP / distP) * weight;
@@ -1051,7 +1137,7 @@ export class NpcFleetSystem {
         }
       }
 
-      // Steer cleanly west of Lạch Quèn Main Pier & Landmass
+      // Steer cleanly west of Cảng cá Quỳnh Lập Main Pier & Landmass
       if (npc.z > 80 && npc.x > -14) {
         steerX -= 2.2;
         steerZ -= 1.2;

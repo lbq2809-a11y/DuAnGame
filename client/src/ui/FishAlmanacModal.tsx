@@ -57,7 +57,7 @@ export function FishAlmanacModal({ almanac, onClose }: FishAlmanacModalProps) {
         {/* Progress Strip */}
         <div className="shrink-0 border-b border-white/10 bg-slate-900/65 px-3 py-2 md:px-5">
           <div className="mb-1 flex items-center justify-between text-[10px] text-slate-300">
-            <span>Tiến độ khám phá ngư trường Lạch Quèn</span>
+            <span>Tiến độ khám phá ngư trường Quỳnh Lập</span>
             <span className="font-mono font-bold text-teal-300 tabular-nums">
               {Math.round((discoveredCount / SPECIES_ORDER.length) * 100)}%
             </span>

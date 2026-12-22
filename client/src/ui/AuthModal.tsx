@@ -91,7 +91,7 @@ export function AuthModal({
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-r from-sky-950/75 to-slate-900/70 px-3 py-2.5 md:px-5 md:py-3">
           <div className="min-w-0">
             <div className="text-[9px] font-bold tracking-[0.16em] text-sky-300 uppercase md:text-[10px]">
-              Ngư Dân Lạch Quèn 3D
+              Ngư Dân Quỳnh Lập 3D
             </div>
             <h2 className="truncate text-sm font-black text-white md:text-base">
               ☁️ Tài Khoản Thuyền Trưởng

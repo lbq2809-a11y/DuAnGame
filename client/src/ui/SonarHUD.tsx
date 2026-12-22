@@ -286,12 +286,68 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
         ctx.fill();
       }
 
-      // 6b. Online Multiplayer Remote Boats (cyan) & Autonomous NPC Boats (warm gold/amber)
+      // 6b. Online Multiplayer Remote Boats (cyan), NPC Boats (amber), & Pulsing Red SOS Distress Beacons
       for (let i = 0; i < data.remoteBoats.length; i++) {
         const rb = data.remoteBoats[i];
         const rx = HALF + rb.relRight * scale;
         const ry = HALF - rb.relForward * scale;
         const isNpc = Boolean(rb.isNpc);
+        const isSos = Boolean(rb.sosActive);
+        const distPx = Math.hypot(rx - HALF, ry - HALF);
+
+        if (isSos) {
+          ctx.save();
+          if (distPx <= INNER_RADIUS - 6) {
+            // Inside radar: expanding concentric crimson SOS waves + bright red dot + "SOS" tag
+            const wave1 = (elapsedSec * 1.15) % 1.0;
+            const wave2 = (elapsedSec * 1.15 + 0.5) % 1.0;
+            for (const wt of [wave1, wave2]) {
+              ctx.strokeStyle = `rgba(248, 113, 113, ${(1 - wt) * 0.95})`;
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(rx, ry, 4 + wt * 17, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+
+            ctx.fillStyle = '#ef4444';
+            ctx.strokeStyle = '#fef2f2';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(rx, ry, 4.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.font = 'bold 8px ui-monospace, SFMono-Regular, monospace';
+            ctx.fillStyle = '#fecaca';
+            ctx.textAlign = 'center';
+            ctx.fillText('SOS', rx, ry - 7);
+          } else {
+            // Outside Sonar range: blinking red directional arrow pinned to outer bezel pointing toward SOS!
+            const angle = Math.atan2(ry - HALF, rx - HALF);
+            const rimR = INNER_RADIUS - 5;
+            const ax = HALF + Math.cos(angle) * rimR;
+            const ay = HALF + Math.sin(angle) * rimR;
+            const blinkOn = Math.sin(elapsedSec * 9.5) > -0.25;
+
+            ctx.translate(ax, ay);
+            ctx.rotate(angle);
+            ctx.fillStyle = blinkOn ? '#ef4444' : '#991b1b';
+            ctx.strokeStyle = '#fef2f2';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(6.0, 0);
+            ctx.lineTo(-4.8, -4.8);
+            ctx.lineTo(-2.4, 0);
+            ctx.lineTo(-4.8, 4.8);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+          continue;
+        }
+
+        if (distPx > INNER_RADIUS) continue;
 
         ctx.save();
         ctx.translate(rx, ry);

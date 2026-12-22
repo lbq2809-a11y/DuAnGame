@@ -22,7 +22,7 @@ export const ALMANAC_SPECIES_META: Record<FishSpeciesId, AlmanacSpeciesMeta> = {
     speciesId: 'ca_com',
     name: 'Cá cơm',
     avgPriceVnd: 35_000,
-    habitatHint: 'Sát cửa lạch Lạch Quèn, dễ gom đèn ban đêm',
+    habitatHint: 'Sát Cửa biển Quỳnh Lập, dễ gom đèn ban đêm',
     specimenRangeKg: [0.06, 0.14],
   },
   ca_nuc: {
@@ -93,7 +93,7 @@ export function createDailyOrdersForDate(dateKey: string): DailyOrdersState {
       id: `ord_species_${dateKey}_${pick.sp}`,
       kind: 'deliver_species',
       title: `Giao ${pick.target} kg ${speciesName}`,
-      description: `Bán đủ ${pick.target} kg ${speciesName} tại Chợ cá Lạch Quèn trong hôm nay.`,
+      description: `Bán đủ ${pick.target} kg ${speciesName} tại Chợ cá Quỳnh Lập trong hôm nay.`,
       speciesId: pick.sp,
       target: pick.target,
       progress: 0,

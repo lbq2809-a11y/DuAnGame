@@ -205,7 +205,7 @@ export function TouchControls({
               onClick={onToggleDock}
               className="animate-pulse cursor-pointer rounded-2xl border-2 border-sky-300 bg-sky-600/90 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-xl shadow-sky-900/60 backdrop-blur-md active:scale-95"
             >
-              ⚓ Cập cảng Lạch Quèn
+              ⚓ Cập Cảng cá Quỳnh Lập
             </button>
           )}
         </div>

@@ -7,7 +7,9 @@ import type {
   FishingLightTelemetry,
   FishSpeciesId,
   GameAlertEvent,
+  LocalSosTelemetry,
   MultiplayerStatusTelemetry,
+  NearbySosTarget,
   NearbyTradeCandidate,
   PlayerCareerStats,
   PortTelemetry,
@@ -49,6 +51,8 @@ interface MaritimeHUDProps {
   voiceContinuousMode: boolean;
   activeVoiceSpeakers: VoiceSpeakerInfo[];
   nearbyTradeBoat: NearbyTradeCandidate | null;
+  localSos: LocalSosTelemetry;
+  nearbySosTarget: NearbySosTarget | null;
   incomingTradeInvite: TradeInviteEvent | null;
   pendingTradeTargetCode: string | null;
   sonarVisible: boolean;
@@ -76,6 +80,9 @@ interface MaritimeHUDProps {
   onRequestSeaRefuel: () => void;
   onRequestTowToPort: () => void;
   onFastForwardTow: () => void;
+  onStartSos: (reason?: string) => void;
+  onCancelSos: () => void;
+  onAssistSos: (targetId: number) => void;
   onHornChange: (active: boolean) => void;
   onSetThrottleLevel: (notchIndex: number) => void;
   onSetTouchRudder: (dir: -1 | 0 | 1) => void;
@@ -193,6 +200,8 @@ export function MaritimeHUD({
   voiceContinuousMode,
   activeVoiceSpeakers,
   nearbyTradeBoat,
+  localSos,
+  nearbySosTarget,
   incomingTradeInvite,
   pendingTradeTargetCode,
   sonarVisible,
@@ -220,6 +229,9 @@ export function MaritimeHUD({
   onRequestSeaRefuel,
   onRequestTowToPort,
   onFastForwardTow,
+  onStartSos,
+  onCancelSos,
+  onAssistSos,
   onHornChange,
   onSetThrottleLevel,
   onSetTouchRudder,
@@ -246,12 +258,12 @@ export function MaritimeHUD({
     return () => window.clearTimeout(timer);
   }, [saveSeq]);
 
-  // Auto-close manual VHF menu once a rescue dispatch starts or player docks
+  // Auto-close manual VHF menu once a rescue dispatch starts, SOS fires, or player docks
   useEffect(() => {
-    if (rescue.active || port.isDocked) {
+    if (rescue.active || localSos.active || port.isDocked) {
       setVhfOpen(false);
     }
-  }, [rescue.active, port.isDocked]);
+  }, [rescue.active, localSos.active, port.isDocked]);
 
   // Trigger a 5-second celebratory catch toast whenever a new haul completes
   const lastCatchId = purseSeine.lastCatch?.id ?? 0;
@@ -660,18 +672,72 @@ export function MaritimeHUD({
             </div>
           )}
 
+          {/* Active Local SOS Distress Flare Status Bar (2 clear actions: Cancel SOS or Call Quỳnh Lập Tow) */}
+          {!port.isDocked && !rescue.active && localSos.active && (
+            <div className="w-[min(92vw,25rem)] rounded-2xl border-2 border-rose-400/85 bg-rose-950/92 px-3 py-2.5 text-slate-100 shadow-2xl backdrop-blur-md">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-black text-rose-200">
+                  <span className="h-2.5 w-2.5 animate-ping rounded-full bg-rose-400" />
+                  <span>🆘 ĐANG PHÁT SOS ({localSos.reason})</span>
+                </div>
+                <span className="font-mono text-[10px] text-rose-300/90 tabular-nums">
+                  {Math.floor(localSos.elapsedSeconds)}s
+                </span>
+              </div>
+              <div className="mt-1 text-[11px] text-rose-100/95">
+                {localSos.npcRescuerName ? (
+                  <>
+                    🚤 Tàu <strong className="font-mono">{localSos.npcRescuerBoatCode}</strong> (
+                    {localSos.npcRescuerName}) đang chạy qua tiếp dầu (còn{' '}
+                    <strong className="font-mono">{localSos.npcRescuerDistMeters}m</strong>)...
+                  </>
+                ) : (
+                  'Pháo sáng đỏ đã bắn lên trời — Đang chờ tàu quanh đây hoặc đội tàu Quỳnh Lập ứng cứu...'
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onCancelSos}
+                  className="cursor-pointer rounded-lg border border-white/20 bg-slate-900/85 px-2.5 py-1.5 text-[11px] font-bold text-slate-100 transition hover:bg-slate-800"
+                >
+                  ❌ Hủy SOS
+                </button>
+                <button
+                  type="button"
+                  onClick={onRequestTowToPort}
+                  className="flex-1 cursor-pointer rounded-lg border border-amber-300/75 bg-amber-500/85 px-2.5 py-1.5 text-[11px] font-black text-slate-950 shadow transition hover:bg-amber-400"
+                >
+                  ⚓ Gọi tàu cứu hộ Cảng cá Quỳnh Lập ({rescue.towFeeVnd.toLocaleString('vi-VN')} đ)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Nearby Distressed Online Vessel Rescue Action (clickable on BOTH Desktop & Mobile!) */}
+          {!port.isDocked && !rescue.active && nearbySosTarget && (
+            <button
+              type="button"
+              onClick={() => onAssistSos(nearbySosTarget.playerId)}
+              className="pointer-events-auto animate-bounce cursor-pointer rounded-2xl border-2 border-emerald-300/90 bg-gradient-to-r from-rose-600 to-emerald-600 px-4 py-2 text-xs font-black text-white shadow-2xl transition hover:brightness-110 active:scale-95"
+            >
+              🚑 Cứu hộ <span className="font-mono">{nearbySosTarget.boatCode}</span> (+500.000đ) ·{' '}
+              {Math.round(nearbySosTarget.distanceMeters)}m
+            </button>
+          )}
+
           {/* VHF Channel 16 Dispatch Card (auto-opens when out of Diesel, or toggled manually via VHF 16) */}
-          {!port.isDocked && !rescue.active && (economy.fuelOut || vhfOpen) && (
+          {!port.isDocked && !rescue.active && !localSos.active && (economy.fuelOut || vhfOpen) && (
             <div className="max-h-[70dvh] w-[min(92vw,24rem)] overflow-y-auto rounded-2xl border border-orange-400/65 bg-slate-950/94 p-3 text-slate-100 shadow-2xl backdrop-blur-md sm:p-3.5">
               <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
                 <div>
                   <div className="text-xs font-bold text-orange-300">
-                    📻 Bộ đàm VHF Kênh 16 — Cứu hộ SAR-37
+                    📻 Bộ đàm VHF Kênh 16 — Cứu hộ Hàng hải
                   </div>
                   <div className="text-[10px] text-slate-400">
                     {economy.fuelOut
-                      ? 'Bình dầu Diesel đã cạn (0 L) — Chọn dịch vụ cứu hộ ngoài khơi'
-                      : 'Kênh khẩn cấp hàng hải · Gọi tàu tiếp dầu hoặc lai dắt về cảng'}
+                      ? 'Bình dầu Diesel đã cạn (0 L) — Bắn pháo sáng SOS hoặc gọi tàu SAR-37'
+                      : 'Kênh khẩn cấp · Phát SOS cầu cứu tàu gần nhất hoặc gọi tàu Cảng cá Quỳnh Lập'}
                   </div>
                 </div>
                 {!economy.fuelOut && (
@@ -686,6 +752,25 @@ export function MaritimeHUD({
               </div>
 
               <div className="space-y-2">
+                {/* Primary SOS Distress Flare Signal (Other online players + Quỳnh Lập NPC boats rescue!) */}
+                <button
+                  type="button"
+                  onClick={() => onStartSos()}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border-2 border-rose-400/80 bg-rose-600/25 px-3 py-2 text-left transition hover:border-rose-300 hover:bg-rose-600/40"
+                >
+                  <div>
+                    <div className="text-xs font-black text-rose-200">
+                      🆘 Phát tín hiệu Cứu hộ (SOS)
+                    </div>
+                    <div className="text-[10px] text-rose-100/90">
+                      Bắn pháo sáng đỏ 3D &amp; phát SOS cho tàu quanh đây / tàu Quỳnh Lập tới cứu!
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-md border border-rose-300/60 bg-rose-950/85 px-2 py-1 font-mono text-[10px] font-black text-emerald-300">
+                    Miễn phí
+                  </span>
+                </button>
+
                 {/* Mode A: Refuel at Sea */}
                 <button
                   type="button"
@@ -701,7 +786,7 @@ export function MaritimeHUD({
                 >
                   <div>
                     <div className="text-xs font-bold text-sky-200">
-                      ⛽ Gọi tàu tiếp dầu tại chỗ
+                      ⛽ Gọi tàu tiếp dầu SAR-37 tại chỗ
                     </div>
                     <div className="text-[10px] text-slate-300">
                       {economy.moneyVnd >= rescue.refuelFeeVnd
@@ -722,10 +807,10 @@ export function MaritimeHUD({
                 >
                   <div>
                     <div className="text-xs font-bold text-orange-200">
-                      ⚓ Gọi tàu lai dắt về cảng
+                      ⚓ Gọi tàu cứu hộ Cảng cá Quỳnh Lập
                     </div>
                     <div className="text-[10px] text-slate-300">
-                      Móc cáp 3D kéo tàu về bến Cảng cá Lạch Quèn (+40 L dầu dự phòng)
+                      Móc cáp 3D kéo tàu về bến Cảng cá Quỳnh Lập (+40 L dầu dự phòng)
                     </div>
                   </div>
                   <span className="shrink-0 rounded-md border border-orange-300/40 bg-slate-900/80 px-2 py-1 font-mono text-[11px] font-bold text-amber-300 tabular-nums">
@@ -1187,7 +1272,7 @@ export function MaritimeHUD({
                   ? 'animate-pulse border-amber-300/80 bg-amber-500/25 text-amber-100'
                   : 'border-white/15 bg-slate-950/75 text-amber-200 hover:border-amber-400/50'
               }`}
-              title="Đơn hàng hằng ngày tại cảng Lạch Quèn"
+              title="Đơn hàng hằng ngày tại Cảng cá Quỳnh Lập"
             >
               📋{isCompactScreen ? '' : ' Đơn:'} {completedOrdersCount}/{dailyOrders.orders.length}
               {claimableOrdersCount > 0 && ' 🎁'}
@@ -1286,12 +1371,14 @@ export function MaritimeHUD({
             } ${
               port.isDocked || rescue.active
                 ? 'cursor-not-allowed border-white/10 bg-slate-950/50 text-slate-500'
-                : vhfOpen || economy.fuelOut
-                  ? 'cursor-pointer border-orange-400/75 bg-orange-500/25 text-orange-100'
-                  : 'cursor-pointer border-white/15 bg-slate-950/70 text-orange-200 hover:border-orange-400/50 hover:bg-slate-900/90'
+                : localSos.active
+                  ? 'animate-pulse cursor-pointer border-rose-400 bg-rose-600/35 text-rose-100'
+                  : vhfOpen || economy.fuelOut
+                    ? 'cursor-pointer border-orange-400/75 bg-orange-500/25 text-orange-100'
+                    : 'cursor-pointer border-white/15 bg-slate-950/70 text-orange-200 hover:border-orange-400/50 hover:bg-slate-900/90'
             }`}
           >
-            📻{isCompactScreen ? 'VHF' : ' VHF 16'}
+            {localSos.active ? '🆘 SOS' : isCompactScreen ? '🆘VHF' : '🆘 SOS / VHF'}
           </button>
 
           <button

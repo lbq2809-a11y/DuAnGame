@@ -130,7 +130,7 @@ const INITIAL_METRICS: EngineMetrics = {
     lastCatch: null,
   },
   port: {
-    portName: 'Cảng cá Lạch Quèn',
+    portName: 'Cảng cá Quỳnh Lập',
     distanceMeters: 118,
     bearingDeg: 180,
     inDockingZone: false,
@@ -216,6 +216,15 @@ const INITIAL_METRICS: EngineMetrics = {
     savedAtIso: null,
   },
   nearbyTradeBoat: null,
+  localSos: {
+    active: false,
+    reason: '',
+    elapsedSeconds: 0,
+    npcRescuerName: null,
+    npcRescuerBoatCode: null,
+    npcRescuerDistMeters: null,
+  },
+  nearbySosTarget: null,
   almanac: createDefaultAlmanac(),
   dailyOrders: createDailyOrdersForDate(getLocalDateKey()),
   npcBoatCount: 8,
@@ -238,6 +247,13 @@ function isElectedBanterHost(myPlayerId: number | null, remotePlayerIds: readonl
     }
   }
   return true;
+}
+
+function getCompassDirectionVi(dx: number, dz: number): string {
+  // -Z is North (0 deg), +X is East (90 deg), +Z is South (180 deg), -X is West (270 deg)
+  const deg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+  const dirs = ['Bắc', 'Đông Bắc', 'Đông', 'Đông Nam', 'Nam', 'Tây Nam', 'Tây', 'Tây Bắc'];
+  return dirs[Math.round(deg / 45) % 8];
 }
 
 export function App() {
@@ -607,6 +623,12 @@ export function App() {
       onTripSummary: (summary) => {
         setTripSummary(summary);
       },
+      onLocalSosStart: (reason) => {
+        multiplayerClientRef.current?.sendSosStart(reason);
+      },
+      onLocalSosCancel: () => {
+        multiplayerClientRef.current?.sendSosCancel();
+      },
     });
     engineRef.current = engine;
     engine.setSonarVisible(!detectTouchDevice() && window.innerWidth >= 768);
@@ -837,6 +859,61 @@ export function App() {
           setChatUnreadCount((c) => Math.min(99, c + 1));
         }
         engineRef.current?.playVhfChatSquelch();
+      },
+      onSosAlert: (pkt) => {
+        const eng = engineRef.current;
+        const pos = eng?.getBoatHorizontalPosition() ?? { x: 0, z: 0 };
+        const dx = pkt.x - pos.x;
+        const dz = pkt.z - pos.z;
+        const dist = Math.round(Math.hypot(dx, dz));
+        const dir = getCompassDirectionVi(dx, dz);
+        const alertText = `🆘 [${pkt.boatCode}] phát tín hiệu CỨU HỘ (${pkt.reason}) — cách ${dist}m hướng ${dir}!`;
+
+        const sosMsg: VhfChatMessage = {
+          id: `sos_alert_${pkt.timestamp}_${pkt.senderId}`,
+          playerId: 0,
+          displayName: 'Cảnh báo SOS',
+          boatCode: pkt.boatCode,
+          text: alertText,
+          timestamp: pkt.timestamp,
+          system: true,
+        };
+        setChatMessages((prev) => [...prev.slice(-39), sosMsg]);
+        if (!chatOpenRef.current) {
+          setChatUnreadCount((c) => Math.min(99, c + 1));
+        }
+        eng?.playVhfChatSquelch();
+        eng?.notifySystemAlert('danger', alertText);
+      },
+      onSosResolved: (pkt) => {
+        const eng = engineRef.current;
+        const myId = authSessionRef.current?.player.id ?? null;
+        eng?.clearRemoteSos(pkt.targetId);
+
+        if (myId !== null && pkt.targetId === myId) {
+          eng?.applyPlayerSosRescueReceived(pkt.rescuerBoatCode, pkt.rescuerName, pkt.save);
+          setCloudSyncState('synced');
+        } else if (myId !== null && pkt.rescuerId === myId) {
+          eng?.applyPlayerSosRewardReceived(pkt.targetId, pkt.targetBoatCode, pkt.reward, pkt.save);
+          setCloudSyncState('synced');
+        }
+
+        const resolvedMsg: VhfChatMessage = {
+          id: `sos_resolved_${Date.now()}_${pkt.targetId}`,
+          playerId: 0,
+          displayName: 'Đài VHF 16',
+          boatCode: 'VHF-16',
+          text: `✅ [${pkt.rescuerBoatCode}] đã tiếp dầu ứng cứu thành công tàu [${pkt.targetBoatCode}]!`,
+          timestamp: Date.now(),
+          system: true,
+        };
+        setChatMessages((prev) => [...prev.slice(-39), resolvedMsg]);
+        if (!chatOpenRef.current) {
+          setChatUnreadCount((c) => Math.min(99, c + 1));
+        }
+      },
+      onSosCancelled: (pkt) => {
+        engineRef.current?.clearRemoteSos(pkt.playerId);
       },
       onSessionRejected: (code) => {
         engineRef.current?.setMultiplayerActive(false);
@@ -1355,6 +1432,18 @@ export function App() {
     engineRef.current?.fastForwardRescueTow();
   }, []);
 
+  const handleStartSos = useCallback((reason?: string) => {
+    engineRef.current?.startLocalSos(reason);
+  }, []);
+
+  const handleCancelSos = useCallback(() => {
+    engineRef.current?.cancelLocalSos(false);
+  }, []);
+
+  const handleAssistSos = useCallback((targetId: number) => {
+    multiplayerClientRef.current?.sendSosAssist(targetId);
+  }, []);
+
   const handleAudioSettingsChange = useCallback((partial: Partial<AudioSettings>) => {
     const next = engineRef.current?.updateAudioSettings(partial);
     if (next) setAudioSettings(next);
@@ -1531,7 +1620,7 @@ export function App() {
                 Mô Phỏng Đánh Cá Lưới Vây 3D
               </div>
               <h1 className="text-xl font-black tracking-tight text-white sm:text-2xl">
-                NGƯ DÂN LẠCH QUÈN 3D
+                NGƯ DÂN QUỲNH LẬP 3D
               </h1>
             </div>
             <button
@@ -1677,6 +1766,8 @@ export function App() {
         voiceContinuousMode={audioSettings.voiceContinuousMode}
         activeVoiceSpeakers={activeVoiceSpeakers}
         nearbyTradeBoat={metrics.nearbyTradeBoat}
+        localSos={metrics.localSos}
+        nearbySosTarget={metrics.nearbySosTarget}
         incomingTradeInvite={incomingTradeInvite}
         pendingTradeTargetCode={pendingTradeInfo?.boatCode ?? null}
         sonarVisible={sonarVisible}
@@ -1704,6 +1795,9 @@ export function App() {
         onRequestSeaRefuel={handleRequestSeaRefuel}
         onRequestTowToPort={handleRequestTowToPort}
         onFastForwardTow={handleFastForwardTow}
+        onStartSos={handleStartSos}
+        onCancelSos={handleCancelSos}
+        onAssistSos={handleAssistSos}
         onHornChange={handleHornChange}
         onSetThrottleLevel={handleSetThrottleLevel}
         onSetTouchRudder={handleSetTouchRudder}

@@ -18,6 +18,7 @@ import type {
   VhfChatMessage,
   WeatherStateId,
 } from '../../types/environment';
+import { SosFlareVisual } from '../effects/SosFlareVisual';
 import { WakeSystem } from '../effects/WakeSystem';
 import { createBoatVisualRig, type BoatVisualRig } from '../entities/BoatModel';
 import { FishSystem } from '../entities/FishSystem';
@@ -66,6 +67,8 @@ export interface GameEngineOptions {
   onOnlineRescueComplete?: (mode: 'REFUEL_AT_SEA' | 'TOW_TO_PORT', wasHullFailure: boolean) => void;
   onNpcVhfMessage?: (msg: VhfChatMessage) => void;
   onTripSummary?: (summary: TripSummaryData) => void;
+  onLocalSosStart?: (reason: string) => void;
+  onLocalSosCancel?: () => void;
 }
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -125,6 +128,7 @@ export class GameEngine {
   private readonly rescueSystem: RescueSystem;
   private readonly audioSystem: AudioSystem;
   private readonly wakeSystem: WakeSystem;
+  private readonly localSosFlare: SosFlareVisual;
   private readonly remoteBoatsManager: RemoteBoatsManager;
   private readonly npcFleetSystem: NpcFleetSystem;
   private readonly playerTowTarget: TowableVesselTarget;
@@ -148,6 +152,11 @@ export class GameEngine {
   private readonly onLocalHornChange?: (active: boolean) => void;
   private readonly onLocalImmediateSync?: () => void;
   private readonly onTripSummary?: (summary: TripSummaryData) => void;
+  private readonly onLocalSosStart?: (reason: string) => void;
+  private readonly onLocalSosCancel?: () => void;
+  private localSosActive = false;
+  private localSosReason = '';
+  private localSosElapsedSec = 0;
   private sonarVisible = true;
   private multiplayerSyncActive = false;
   private lastRescuePhase: RescuePhase = 'IDLE';
@@ -214,6 +223,8 @@ export class GameEngine {
     this.onLocalHornChange = options.onLocalHornChange;
     this.onLocalImmediateSync = options.onLocalImmediateSync;
     this.onTripSummary = options.onTripSummary;
+    this.onLocalSosStart = options.onLocalSosStart;
+    this.onLocalSosCancel = options.onLocalSosCancel;
     this.audioSystem = new AudioSystem();
 
     const width = Math.max(this.container.clientWidth, 1);
@@ -302,10 +313,26 @@ export class GameEngine {
     );
 
     this.wakeSystem = new WakeSystem(this.scene);
+    this.localSosFlare = new SosFlareVisual(this.scene);
     this.remoteBoatsManager = new RemoteBoatsManager(this.scene);
     this.npcFleetSystem = new NpcFleetSystem(this.scene);
     this.npcFleetSystem.setOnNpcVhfMessage((msg) => {
       options.onNpcVhfMessage?.(msg);
+    });
+    this.npcFleetSystem.setOnNpcRescuedPlayer((npcBoatCode, npcName) => {
+      this.cancelLocalSos(false);
+      this.economySystem.applyFieldSosRescue(
+        0.4,
+        40,
+        `Tàu địa phương ${npcBoatCode} (${npcName})`,
+      );
+      this.boatController.setFuelDisabled(false);
+      this.boatController.setControlsLocked(false);
+      const econNow = this.economySystem.getTelemetry();
+      this.boatController.setSpeedLimitMultiplier(econNow.hullDamagedSlowdown ? 0.75 : 1.0);
+      this.audioSystem.playPortAction('fuel');
+      this.saveProgressNow(false);
+      this.telemetryDirty = true;
     });
 
     // 6. 5 Red/Green Channel Navigation Buoys registered as physical tethered colliders
@@ -831,6 +858,97 @@ export class GameEngine {
   public setRemotePlayerSpeaking(playerId: number | string, speaking: boolean): void {
     if (this.disposed) return;
     this.remoteBoatsManager.setPlayerSpeaking(playerId, speaking);
+  }
+
+  /** Activates local 3D Red SOS Flare + notifies Online room / NPC rescue clock. */
+  public startLocalSos(customReason?: string): void {
+    if (this.disposed || this.isDocked || this.rescueSystem.isActive()) return;
+    const econ = this.economySystem.getTelemetry();
+    const reason =
+      customReason?.trim() ||
+      (econ.fuelOut
+        ? 'Hết dầu'
+        : econ.hullPct <= 25
+          ? 'Hỏng thân tàu'
+          : 'Khẩn cấp');
+
+    this.localSosActive = true;
+    this.localSosReason = reason;
+    this.localSosElapsedSec = 0;
+    this.localSosFlare.setActive(true);
+    this.audioSystem.playVhfSquelch();
+    this.economySystem.emitSystemAlert(
+      'danger',
+      `🆘 Đã bắn pháo sáng SOS (${reason})! Các tàu xung quanh & đội tàu Quỳnh Lập đang tiếp nhận tín hiệu.`,
+    );
+    this.onLocalSosStart?.(reason);
+    this.telemetryDirty = true;
+  }
+
+  /** Turns off local 3D SOS flare and notifies server when requested. */
+  public cancelLocalSos(silent = false): void {
+    if (this.disposed || !this.localSosActive) return;
+    this.localSosActive = false;
+    this.localSosReason = '';
+    this.localSosElapsedSec = 0;
+    this.localSosFlare.setActive(false);
+    if (!silent) {
+      this.onLocalSosCancel?.();
+    }
+    this.telemetryDirty = true;
+  }
+
+  /** Called on the distressed vessel when a real online player completes `sos_assist`. */
+  public applyPlayerSosRescueReceived(
+    rescuerBoatCode: string,
+    rescuerName: string,
+    serverSave: PlayerSaveData | null,
+  ): void {
+    if (this.disposed) return;
+    this.cancelLocalSos(true);
+    if (serverSave) {
+      this.applyInPlaceEconomySave(serverSave, 'fuel');
+    }
+    this.economySystem.applyFieldSosRescue(
+      0.45,
+      45,
+      `Tàu ${rescuerBoatCode} (${rescuerName})`,
+    );
+    this.boatController.setFuelDisabled(false);
+    this.boatController.setControlsLocked(false);
+    const econNow = this.economySystem.getTelemetry();
+    this.boatController.setSpeedLimitMultiplier(econNow.hullDamagedSlowdown ? 0.75 : 1.0);
+    this.audioSystem.playPortAction('upgrade');
+    this.telemetryDirty = true;
+  }
+
+  /** Called on the rescuer's vessel when `sos_resolved` awards +500,000 VND. */
+  public applyPlayerSosRewardReceived(
+    targetId: number,
+    targetBoatCode: string,
+    rewardVnd: number,
+    serverSave: PlayerSaveData | null,
+  ): void {
+    if (this.disposed) return;
+    this.remoteBoatsManager.clearRemoteSos(targetId);
+    if (serverSave) {
+      this.applyInPlaceEconomySave(serverSave, 'upgrade');
+    } else {
+      this.economySystem.creditBonusReward(rewardVnd, `Ứng cứu tàu ${targetBoatCode}`);
+      this.stats.totalMoneyEarnedVnd += rewardVnd;
+      this.audioSystem.playPortAction('upgrade');
+    }
+    this.economySystem.emitSystemAlert(
+      'success',
+      `🚑 Đã tiếp dầu ứng cứu thành công tàu ${targetBoatCode} (+${rewardVnd.toLocaleString('vi-VN')} đ)!`,
+    );
+    this.telemetryDirty = true;
+  }
+
+  public clearRemoteSos(playerId: number | string): void {
+    if (this.disposed) return;
+    this.remoteBoatsManager.clearRemoteSos(playerId);
+    this.telemetryDirty = true;
   }
 
   /** Plays a gentle VHF radio squelch cue when a new Channel 16 text message arrives. */
@@ -1367,6 +1485,7 @@ export class GameEngine {
     if (this.disposed || this.isDocked || this.rescueSystem.isActive()) return;
     const econ = this.economySystem.getTelemetry();
     if (econ.hullPct <= 0) return;
+    this.cancelLocalSos(false);
     this.purseSeineSystem.cancelDeployment();
     this.boatController.setNeutral();
     if (this.rescueSystem.startRefuelAtSea(this.playerTowTarget)) {
@@ -1380,13 +1499,14 @@ export class GameEngine {
 
   public requestTowToPortRescue(): void {
     if (this.disposed || this.isDocked || this.rescueSystem.isActive()) return;
+    this.cancelLocalSos(false);
     this.purseSeineSystem.cancelDeployment();
     this.fishingLightSystem.setEnabled(false);
     this.boatController.setControlsLocked(true);
     if (this.rescueSystem.startTowToPort(this.playerTowTarget, false)) {
       this.audioSystem.playVhfSquelch();
       this.economySystem.notifyRescueDispatch(
-        '📻 VHF Kênh 16: Tàu lai dắt SAR-37 đang chạy ra móc cáp kéo bạn về cảng Lạch Quèn!',
+        '📻 VHF Kênh 16: Tàu lai dắt SAR-37 đang chạy ra móc cáp kéo bạn về Cảng cá Quỳnh Lập!',
       );
       this.telemetryDirty = true;
     }
@@ -1459,6 +1579,7 @@ export class GameEngine {
       Math.abs(this.boatController.getSpeedKnots()) < PORT_DOCKING_ZONE.maxDockSpeedKnots;
 
     if (inZone && slowEnough) {
+      this.cancelLocalSos(false);
       this.isDocked = true;
       this.boatController.setControlsLocked(true);
       this.saveProgressNow(false);
@@ -1804,6 +1925,17 @@ export class GameEngine {
     this.boatInvMatrix.copy(this.boatRig.root.matrixWorld).invert();
     this.oceanSystem.setBoatHullMask(this.boatInvMatrix);
 
+    // 2z. Local 3D Red SOS Parachute Flare hovering 18–25m above distressed local vessel
+    if (this.localSosActive) {
+      this.localSosElapsedSec += dt;
+      this.localSosFlare.update(
+        this.elapsedSeconds,
+        boatPose.x,
+        boatPose.z,
+        this.buoyancySystem.state.y,
+      );
+    }
+
     // 2a. Update SAR-37 Rescue Vessel & 3D Catenary Tow Rope (0-frame lag after boat matrixWorld)
     if (this.rescueSystem.isActive()) {
       if (this.rescueSystem.getTelemetry().phase === 'TOWING') {
@@ -1914,6 +2046,9 @@ export class GameEngine {
       lighting: this.skySystem.lightingState,
       playerX: boatPose.x,
       playerZ: boatPose.z,
+      localBoatCode: this.currentBoatCode,
+      localSosActive: this.localSosActive,
+      localSosElapsedSec: this.localSosElapsedSec,
       weatherState: liveWeatherTelemetry.current,
       stormWarningSeconds: liveWeatherTelemetry.stormWarningSeconds,
       fishSystem: this.fishSystem,
@@ -2070,6 +2205,23 @@ export class GameEngine {
           this.multiplayerSyncActive && !this.isDocked && !this.rescueSystem.isActive()
             ? this.remoteBoatsManager.findNearestTradeCandidate(boatPose.x, boatPose.z, 40)
             : null,
+        localSos: (() => {
+          const rescuerInfo = this.localSosActive
+            ? this.npcFleetSystem.getActiveRescuerInfo(boatPose.x, boatPose.z)
+            : null;
+          return {
+            active: this.localSosActive,
+            reason: this.localSosReason,
+            elapsedSeconds: this.localSosElapsedSec,
+            npcRescuerName: rescuerInfo?.displayName ?? null,
+            npcRescuerBoatCode: rescuerInfo?.boatCode ?? null,
+            npcRescuerDistMeters: rescuerInfo ? Math.round(rescuerInfo.distanceMeters) : null,
+          };
+        })(),
+        nearbySosTarget:
+          this.multiplayerSyncActive && !this.isDocked && !this.rescueSystem.isActive()
+            ? this.remoteBoatsManager.findNearestSosTarget(boatPose.x, boatPose.z, 45)
+            : null,
         almanac: this.progressionSystem.getAlmanacSnapshot(),
         dailyOrders: this.progressionSystem.getDailyOrdersSnapshot(),
         npcBoatCount: this.npcFleetSystem.getNpcCount(),
@@ -2109,6 +2261,7 @@ export class GameEngine {
     this.audioSystem.dispose();
     this.fishSystem.dispose();
     this.wakeSystem.dispose();
+    this.localSosFlare.dispose();
     this.remoteBoatsManager.dispose();
     this.npcFleetSystem.dispose();
     this.channelBuoys.dispose();

@@ -1041,7 +1041,7 @@ export class RescueSystem {
       actionProgress = THREE.MathUtils.clamp(this.phaseTimer / HOOKING_DURATION_SEC, 0, 1);
       statusMessage = 'Đang móc cáp lai dắt vào mũi tàu...';
     } else if (this.phase === 'TOWING') {
-      statusMessage = `Đang lai dắt về Cảng cá Lạch Quèn (còn ${Math.round(this.distanceMeters)}m)`;
+      statusMessage = `Đang lai dắt về Cảng cá Quỳnh Lập (còn ${Math.round(this.distanceMeters)}m)`;
     } else if (this.phase === 'DEPARTING') {
       statusMessage = 'SAR-37 đã hoàn thành cứu hộ và đang rời đi.';
     }

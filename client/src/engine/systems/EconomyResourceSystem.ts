@@ -143,7 +143,7 @@ export class EconomyResourceSystem {
     }
 
     if (announce) {
-      this.emitAlert('info', 'Chợ cá Lạch Quèn vừa cập nhật bảng giá thu mua mới!');
+      this.emitAlert('info', 'Chợ cá Quỳnh Lập vừa cập nhật bảng giá thu mua mới!');
     }
     return next;
   }
@@ -177,7 +177,7 @@ export class EconomyResourceSystem {
       );
     }
     if (holdFullClipped) {
-      this.emitAlert('warning', 'Hầm cá đã đầy! Hãy quay về Cảng cá Lạch Quèn để bán cá.');
+      this.emitAlert('warning', 'Hầm cá đã đầy! Hãy quay về Cảng cá Quỳnh Lập để bán cá.');
     }
   }
 
@@ -246,7 +246,7 @@ export class EconomyResourceSystem {
         this.lowFuelWarned = true;
         this.emitAlert(
           'warning',
-          'Cẩn thận: Dầu sắp cạn (< 25%), nên quay về Cảng Lạch Quèn tiếp dầu!',
+          'Cẩn thận: Dầu sắp cạn (< 25%), nên quay về Cảng cá Quỳnh Lập tiếp dầu!',
         );
       }
     }
@@ -359,7 +359,7 @@ export class EconomyResourceSystem {
     return { feeCharged, litersAdded };
   }
 
-  /** Called when SAR-37 finishes towing the vessel into Cảng cá Lạch Quèn docking berth. */
+  /** Called when SAR-37 finishes towing the vessel into Cảng cá Quỳnh Lập docking berth. */
   public applyTowArrival(
     wasHullFailure: boolean,
     lostKg: number,
@@ -383,15 +383,45 @@ export class EconomyResourceSystem {
       const lostMsg = lostKg > 0 ? `thất thoát ${lostKg.toLocaleString('vi-VN')} kg cá, ` : '';
       this.emitAlert(
         'danger',
-        `SAR-37 đã lai dắt tàu vỡ vỏ về bến Lạch Quèn (${lostMsg}vá tạm 25% vỏ, phí ${formatVndShort(feeCharged)}).`,
+        `SAR-37 đã lai dắt tàu vỡ vỏ về Cảng cá Quỳnh Lập (${lostMsg}vá tạm 25% vỏ, phí ${formatVndShort(feeCharged)}).`,
       );
     } else {
       this.emitAlert(
         'success',
-        `SAR-37 đã lai dắt tàu vào bến Lạch Quèn an toàn (phí ${formatVndShort(feeCharged)}, cấp tạm ${RESCUE_EMERGENCY_FUEL_LITERS} L dầu).`,
+        `SAR-37 đã lai dắt tàu vào Cảng cá Quỳnh Lập an toàn (phí ${formatVndShort(feeCharged)}, cấp tạm ${RESCUE_EMERGENCY_FUEL_LITERS} L dầu).`,
       );
     }
     return { feeCharged };
+  }
+
+  /**
+   * Restores minimum Diesel fuel ratio (e.g. 0.45 for player assist, 0.40 for NPC camaraderie rescue)
+   * and minimum Hull integrity right at sea without towing back to port.
+   */
+  public applyFieldSosRescue(
+    minFuelRatio: number,
+    minHullPct: number,
+    rescuerDescription: string,
+  ): void {
+    const targetFuel = Math.round(this.maxFuelLiters * THREE.MathUtils.clamp(minFuelRatio, 0.1, 1.0));
+    if (this.fuelLiters < targetFuel) {
+      this.fuelLiters = targetFuel;
+    }
+    if (this.hullPct < minHullPct) {
+      this.hullPct = minHullPct;
+    }
+    this.fuelEmptyWarned = false;
+    if (this.fuelLiters / this.maxFuelLiters >= 0.28) {
+      this.lowFuelWarned = false;
+    }
+    if (this.hullPct >= HULL_SLOWDOWN_THRESHOLD_PCT) {
+      this.lowHullWarned = false;
+    }
+    const fuelPctLabel = Math.round(minFuelRatio * 100);
+    this.emitAlert(
+      'success',
+      `✅ ${rescuerDescription} đã tiếp tối thiểu ${fuelPctLabel}% dầu & ${Math.round(minHullPct)}% thân tàu!`,
+    );
   }
 
   /** Debug test helper: drains fuel tank to 0L immediately to test VHF rescue flows. */

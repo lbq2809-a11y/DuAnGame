@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { RemotePlayerState } from '../../network/MultiplayerClient';
 import type {
+  NearbySosTarget,
   NearbyTradeCandidate,
   PurseSeinePhase,
   SonarRemoteBoatBlip,
 } from '../../types/environment';
+import { SosFlareVisual } from '../effects/SosFlareVisual';
 import { createBoatVisualRig, type BoatVisualRig } from '../entities/BoatModel';
 import type { SkyLightingState } from '../environment/SkySystem';
 import type { BoatControllerState } from '../physics/BoatController';
@@ -59,6 +61,9 @@ interface RemoteBoatEntry {
   netState: PurseSeinePhase;
   netPoints: [number, number][];
   speaking: boolean;
+  sosActive: boolean;
+  sosReason: string;
+  sosFlare: SosFlareVisual;
 
   // Visual overlays (strictly ZERO PointLights, ZERO shadow casters!)
   nameplateSprite: THREE.Sprite;
@@ -251,6 +256,9 @@ export class RemoteBoatsManager {
         entry.radarLevel = p.radarLevel;
         entry.netState = p.netState;
         entry.netPoints = p.netPoints;
+        entry.sosActive = Boolean(p.sosActive);
+        entry.sosReason = p.sosReason || '';
+        entry.sosFlare.setActive(entry.sosActive);
 
         if (entry.boatCode !== p.boatCode) {
           entry.boatCode = p.boatCode;
@@ -302,6 +310,38 @@ export class RemoteBoatsManager {
       }
     }
     return best;
+  }
+
+  /** Returns the nearest online remote vessel within `maxDistanceMeters` (45m) currently broadcasting SOS. */
+  public findNearestSosTarget(
+    localX: number,
+    localZ: number,
+    maxDistanceMeters = 45,
+  ): NearbySosTarget | null {
+    let best: NearbySosTarget | null = null;
+    for (const entry of this.boats.values()) {
+      if (!entry.sosActive) continue;
+      const dist = Math.hypot(entry.currX - localX, entry.currZ - localZ);
+      if (dist <= maxDistanceMeters && (!best || dist < best.distanceMeters)) {
+        best = {
+          playerId: entry.playerId,
+          boatCode: entry.boatCode,
+          displayName: entry.displayName,
+          reason: entry.sosReason || 'Khẩn cấp',
+          distanceMeters: dist,
+        };
+      }
+    }
+    return best;
+  }
+
+  /** Immediately clears SOS flare state on a specific remote vessel upon sos_resolved / sos_cancelled. */
+  public clearRemoteSos(playerId: number | string): void {
+    const entry = this.boats.get(String(playerId));
+    if (!entry) return;
+    entry.sosActive = false;
+    entry.sosReason = '';
+    entry.sosFlare.setActive(false);
   }
 
   public removePlayer(playerId: number | string): void {
@@ -425,7 +465,10 @@ export class RemoteBoatsManager {
         entry.waterGlowDisc.visible = false;
       }
 
-      // 5. Floating Nameplate visibility (auto-hide beyond 260m)
+      // 5. Floating Nameplate visibility (auto-hide beyond 260m) & 3D Red SOS Flare
+      if (entry.sosActive) {
+        entry.sosFlare.update(elapsedSeconds, entry.currX, entry.currZ, centerWave.height);
+      }
       const camDx = camera.position.x - entry.currX;
       const camDz = camera.position.z - entry.currZ;
       const camDist = Math.hypot(camDx, camDz);
@@ -633,7 +676,9 @@ export class RemoteBoatsManager {
     for (const entry of this.boats.values()) {
       const dx = entry.currX - localX;
       const dz = entry.currZ - localZ;
-      if (dx * dx + dz * dz > rangeSq) continue;
+      const distSq = dx * dx + dz * dz;
+      // Always include vessels with active SOS even beyond radar range so SonarHUD pins a red rim arrow!
+      if (distSq > rangeSq && !entry.sosActive) continue;
 
       // Boat Heading-Up projection: local +X (right) = (cosY, -sinY), local -Z (forward) = (-sinY, -cosY)
       const relRight = dx * cosY - dz * sinY;
@@ -647,6 +692,9 @@ export class RemoteBoatsManager {
         relForward,
         relYaw,
         lightOn: entry.lightOn,
+        sosActive: entry.sosActive,
+        sosReason: entry.sosReason,
+        distanceMeters: Math.sqrt(distSq),
       });
     }
     return blips;
@@ -775,6 +823,13 @@ export class RemoteBoatsManager {
       netState: p.netState,
       netPoints: p.netPoints,
       speaking: p.speaking,
+      sosActive: Boolean(p.sosActive),
+      sosReason: p.sosReason || '',
+      sosFlare: (() => {
+        const f = new SosFlareVisual(this.scene);
+        f.setActive(Boolean(p.sosActive));
+        return f;
+      })(),
       nameplateSprite,
       nameplateCanvas,
       nameplateTex,
@@ -801,6 +856,7 @@ export class RemoteBoatsManager {
     this.scene.remove(entry.netFloatDots);
 
     entry.rig.dispose();
+    entry.sosFlare.dispose();
     entry.nameplateTex.dispose();
     entry.nameplateMat.dispose();
     entry.rackHaloMat.dispose();

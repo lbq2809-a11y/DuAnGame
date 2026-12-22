@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { CollisionSystem } from '../physics/CollisionSystem';
 import { getWaveHeightAndNormal } from '../utils/WaveMath';
 
-export const PORT_NAME = 'Cảng cá Lạch Quèn';
+export const PORT_NAME = 'Cảng cá Quỳnh Lập';
 
 /** Primary docking zone rectangle alongside the sheltered west face of the Main Pier (unchanged) */
 export const PORT_DOCKING_ZONE = {
@@ -488,7 +488,7 @@ function createPortSignAtlasTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d');
 
   if (ctx) {
-    // Top half (y: 0..255 => UV v: 0.5..1.0): Main "CẢNG CÁ LẠCH QUÈN"
+    // Top half (y: 0..255 => UV v: 0.5..1.0): Main "CẢNG CÁ QUỲNH LẬP"
     ctx.fillStyle = '#0e3966';
     ctx.fillRect(0, 0, w, 256);
     ctx.strokeStyle = '#eab308';
@@ -498,10 +498,10 @@ function createPortSignAtlasTexture(): THREE.CanvasTexture {
     ctx.font = 'bold 82px "Segoe UI", Arial, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('CẢNG CÁ LẠCH QUÈN', w / 2, 108);
+    ctx.fillText('CẢNG CÁ QUỲNH LẬP', w / 2, 108);
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '600 30px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('CHỢ CÁ & KHU NEO ĐẬU · NGHỆ AN', w / 2, 188);
+    ctx.fillText('CHỢ CÁ & KHU NEO ĐẬU · HOÀNG MAI, NGHỆ AN', w / 2, 188);
 
     // Bottom-left (x: 0..511, y: 256..511 => UV u: 0..0.5, v: 0..0.5): "KHO ĐÁ LẠNH"
     ctx.fillStyle = '#155e75';

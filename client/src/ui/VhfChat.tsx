@@ -141,12 +141,22 @@ export function VhfChat({
               {recentCollapsed.map((m) => {
                 const age = nowMs - m.timestamp;
                 const fading = age > RECENT_FADE_MS - 2000;
+                const isSosAlert = m.id.startsWith('sos_alert_');
+                const isSosResolved = m.id.startsWith('sos_resolved_');
                 return (
                   <div
                     key={m.id}
-                    className={`rounded-lg border border-white/10 bg-slate-950/72 px-2 py-0.5 text-right text-[10px] leading-snug shadow backdrop-blur-sm transition-opacity duration-700 ${
+                    className={`rounded-lg border px-2 py-0.5 text-right text-[10px] leading-snug shadow backdrop-blur-sm transition-opacity duration-700 ${
                       fading ? 'opacity-35' : 'opacity-95'
-                    } ${m.system ? 'text-amber-200' : 'text-slate-100'}`}
+                    } ${
+                      isSosAlert
+                        ? 'border-rose-400/75 bg-rose-950/90 font-bold text-rose-100'
+                        : isSosResolved
+                          ? 'border-emerald-400/60 bg-emerald-950/85 font-semibold text-emerald-100'
+                          : m.system
+                            ? 'border-white/10 bg-slate-950/72 text-amber-200'
+                            : 'border-white/10 bg-slate-950/72 text-slate-100'
+                    }`}
                   >
                     {m.system ? (
                       <span>{m.text}</span>
@@ -246,17 +256,23 @@ export function VhfChat({
                     ((myPlayerId !== null && m.playerId === myPlayerId) ||
                       (myPlayerId === null && m.playerId === 0));
                   const isNpc = m.playerId < 0;
+                  const isSosAlert = m.id.startsWith('sos_alert_');
+                  const isSosResolved = m.id.startsWith('sos_resolved_');
                   return (
                     <div
                       key={m.id}
                       className={`rounded-lg px-2 py-1 leading-snug ${
-                        m.system
-                          ? 'border border-amber-400/20 bg-amber-950/30 text-amber-200'
-                          : isMine
-                            ? 'border border-sky-400/25 bg-sky-950/40 text-slate-100'
-                            : isNpc
-                              ? 'border border-amber-400/25 bg-amber-950/20 text-slate-100'
-                              : 'border border-white/5 bg-slate-900/60 text-slate-200'
+                        isSosAlert
+                          ? 'border border-rose-400/80 bg-rose-950/85 font-bold text-rose-100'
+                          : isSosResolved
+                            ? 'border border-emerald-400/55 bg-emerald-950/60 font-semibold text-emerald-100'
+                            : m.system
+                              ? 'border border-amber-400/20 bg-amber-950/30 text-amber-200'
+                              : isMine
+                                ? 'border border-sky-400/25 bg-sky-950/40 text-slate-100'
+                                : isNpc
+                                  ? 'border border-amber-400/25 bg-amber-950/20 text-slate-100'
+                                  : 'border border-white/5 bg-slate-900/60 text-slate-200'
                       }`}
                     >
                       {m.system ? (

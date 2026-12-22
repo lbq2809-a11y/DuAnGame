@@ -165,6 +165,10 @@ export interface SonarRemoteBoatBlip {
   lightOn: boolean;
   /** True for autonomous AI NPC fishing vessels (rendered in distinct warm amber on Sonar) */
   isNpc?: boolean;
+  /** True when this remote vessel is currently broadcasting an active SOS distress flare */
+  sosActive?: boolean;
+  sosReason?: string;
+  distanceMeters?: number;
 }
 
 export type MultiplayerConnectionStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting';
@@ -345,6 +349,23 @@ export interface NearbyTradeCandidate {
   distanceMeters: number;
 }
 
+export interface NearbySosTarget {
+  playerId: number;
+  boatCode: string;
+  displayName: string;
+  reason: string;
+  distanceMeters: number;
+}
+
+export interface LocalSosTelemetry {
+  active: boolean;
+  reason: string;
+  elapsedSeconds: number;
+  npcRescuerName: string | null;
+  npcRescuerBoatCode: string | null;
+  npcRescuerDistMeters: number | null;
+}
+
 export interface VoiceSpeakerInfo {
   playerId: number;
   boatCode: string;
@@ -497,6 +518,10 @@ export interface EngineMetrics {
   saveStatus: SaveStatusTelemetry;
   /** Nearest online vessel within 40m eligible for Alongside Trade ([K]) */
   nearbyTradeBoat: NearbyTradeCandidate | null;
+  /** Active local SOS distress beacon telemetry */
+  localSos: LocalSosTelemetry;
+  /** Nearest online vessel within 45m broadcasting SOS (eligible for +500,000đ rescue) */
+  nearbySosTarget: NearbySosTarget | null;
   /** Fish Almanac (Sổ Tay Ngư Dân) progress & records */
   almanac: FishAlmanacData;
   /** Today's 2 Port Daily Orders */

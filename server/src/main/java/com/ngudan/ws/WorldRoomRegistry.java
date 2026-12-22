@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.ngudan.service.EconomyService;
 import com.ngudan.service.SessionService;
 import com.ngudan.service.TradeService;
 import com.ngudan.service.VhfChatService;
@@ -52,6 +53,8 @@ public class WorldRoomRegistry {
     private static final double TRADE_INVITE_MAX_DIST = 48.0;
     private static final double TRADE_DRIFT_CANCEL_DIST = 75.0;
     private static final long TRADE_INVITE_TIMEOUT_MS = 30_000L;
+    private static final double SOS_ASSIST_MAX_DIST = 75.0;
+    private static final long SOS_ASSIST_REWARD_VND = 500_000L;
 
     private final ConcurrentHashMap<Long, ActiveClient> clientsByPlayer = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ActiveClient> clientsByConnId = new ConcurrentHashMap<>();
@@ -75,6 +78,9 @@ public class WorldRoomRegistry {
 
     @Inject
     TradeService tradeService;
+
+    @Inject
+    EconomyService economyService;
 
     @Inject
     VhfChatService vhfChatService;
@@ -277,6 +283,11 @@ public class WorldRoomRegistry {
             // --- Synchronized NPC VHF Radio Chat Relay ---
             case "npc_vhf_chat" -> handleNpcVhfChatRelay(client, root, nowMs);
 
+            // --- Synchronized 3D Maritime SOS Distress & Player Rescue ---
+            case "sos_start" -> handleSosStart(client, root, nowMs);
+            case "sos_cancel" -> handleSosCancel(client);
+            case "sos_assist" -> handleSosAssist(client, root);
+
             // --- Walkie-Talkie VHF Audio Broadcast over WebSocket ---
             case "vhf_audio" -> handleVhfAudioBroadcast(client, root);
             case "VOICE_SPEAKING" -> handleVoiceSpeaking(client, root);
@@ -347,9 +358,9 @@ public class WorldRoomRegistry {
             boatCode = boatCode.substring(0, 24);
         }
 
-        String displayName = root.path("displayName").asText("Ngư dân Lạch Quèn").trim();
+        String displayName = root.path("displayName").asText("Ngư dân Quỳnh Lập").trim();
         if (displayName.isEmpty()) {
-            displayName = "Ngư dân Lạch Quèn";
+            displayName = "Ngư dân Quỳnh Lập";
         } else if (displayName.length() > 48) {
             displayName = displayName.substring(0, 48);
         }
@@ -362,6 +373,123 @@ public class WorldRoomRegistry {
         out.put("timestamp", nowMs);
 
         broadcastEventExcept(sender.playerId, out.toString());
+    }
+
+    // =========================================================================
+    // Synchronized Maritime SOS Distress Signal & Real-Player Assist
+    // =========================================================================
+
+    private void handleSosStart(ActiveClient sender, JsonNode root, long nowMs) {
+        String rawReason = root.path("reason").asText("Khẩn cấp").trim().replaceAll("\\s+", " ");
+        if (rawReason.isEmpty()) {
+            rawReason = "Khẩn cấp";
+        } else if (rawReason.length() > 40) {
+            rawReason = rawReason.substring(0, 40);
+        }
+
+        PlayerPresence p = sender.presence;
+        synchronized (p) {
+            p.sosActive = true;
+            p.sosReason = rawReason;
+            p.sosStartedAtMs = nowMs;
+        }
+
+        ObjectNode alert = objectMapper.createObjectNode();
+        alert.put("type", "sos_alert");
+        alert.put("senderId", sender.playerId);
+        alert.put("boatCode", p.boatCode);
+        alert.put("displayName", p.displayName);
+        alert.put("x", round2(p.x));
+        alert.put("z", round2(p.z));
+        alert.put("reason", rawReason);
+        alert.put("timestamp", nowMs);
+
+        broadcastEventExcept(sender.playerId, alert.toString());
+    }
+
+    private void handleSosCancel(ActiveClient sender) {
+        PlayerPresence p = sender.presence;
+        synchronized (p) {
+            p.sosActive = false;
+            p.sosReason = "";
+            p.sosStartedAtMs = 0L;
+        }
+
+        ObjectNode ev = objectMapper.createObjectNode();
+        ev.put("type", "sos_cancelled");
+        ev.put("playerId", sender.playerId);
+        ev.put("boatCode", p.boatCode);
+        broadcastEventAll(ev.toString());
+    }
+
+    private void handleSosAssist(ActiveClient rescuer, JsonNode root) {
+        long targetId = root.path("targetId").asLong(-1L);
+        if (targetId <= 0L || Objects.equals(targetId, rescuer.playerId)) {
+            return;
+        }
+        ActiveClient target = clientsByPlayer.get(targetId);
+        if (target == null || !target.isOpen()) {
+            return;
+        }
+
+        double dist = Math.hypot(
+                rescuer.presence.x - target.presence.x,
+                rescuer.presence.z - target.presence.z
+        );
+        if (dist > SOS_ASSIST_MAX_DIST) {
+            return;
+        }
+
+        // Atomically claim the SOS rescue so two rescuers cannot double-claim the same reward
+        synchronized (target.presence) {
+            if (!target.presence.sosActive) {
+                return;
+            }
+            target.presence.sosActive = false;
+            target.presence.sosReason = "";
+            target.presence.sosStartedAtMs = 0L;
+        }
+
+        final Long rescuerId = rescuer.playerId;
+        final String rescuerBoatCode = rescuer.presence.boatCode;
+        final String rescuerName = rescuer.presence.displayName;
+        final String targetBoatCode = target.presence.boatCode;
+
+        // Persist +500,000 VND reward & 45% restoration on Quarkus worker pool (never block event loop!)
+        Infrastructure.getDefaultWorkerPool().execute(() -> {
+            EconomyService.SosAssistSettlement settlement = null;
+            try {
+                settlement = economyService.settleSosAssistReward(rescuerId, targetId, SOS_ASSIST_REWARD_VND);
+            } catch (Exception e) {
+                LOG.errorf(e, "Failed to persist SOS assist reward (%d -> %d)", rescuerId, targetId);
+            }
+
+            ObjectNode baseResolved = objectMapper.createObjectNode();
+            baseResolved.put("type", "sos_resolved");
+            baseResolved.put("targetId", targetId);
+            baseResolved.put("targetBoatCode", targetBoatCode);
+            baseResolved.put("rescuerId", rescuerId);
+            baseResolved.put("rescuerBoatCode", rescuerBoatCode);
+            baseResolved.put("rescuerName", rescuerName);
+            baseResolved.put("reward", SOS_ASSIST_REWARD_VND);
+
+            String observerJson = baseResolved.toString();
+
+            for (ActiveClient client : clientsByPlayer.values()) {
+                if (!client.isOpen()) continue;
+                if (Objects.equals(client.playerId, rescuerId) && settlement != null && settlement.rescuerSave() != null) {
+                    ObjectNode forRescuer = baseResolved.deepCopy();
+                    forRescuer.set("save", settlement.rescuerSave());
+                    client.sendTextNonBlocking(forRescuer.toString(), false);
+                } else if (Objects.equals(client.playerId, targetId) && settlement != null && settlement.targetSave() != null) {
+                    ObjectNode forTarget = baseResolved.deepCopy();
+                    forTarget.set("save", settlement.targetSave());
+                    client.sendTextNonBlocking(forTarget.toString(), false);
+                } else {
+                    client.sendTextNonBlocking(observerJson, false);
+                }
+            }
+        });
     }
 
     /** Persists and broadcasts a system VHF Channel 16 notice (new arrival, storm alert, big catch >= 500kg). */
@@ -1068,6 +1196,8 @@ public class WorldRoomRegistry {
         node.put("netState", p.netState);
         node.put("hornActive", p.hornActive);
         node.put("speaking", p.voiceSpeaking);
+        node.put("sosActive", p.sosActive);
+        node.put("sosReason", p.sosReason != null ? p.sosReason : "");
 
         List<double[]> pts = p.netPoints;
         if (!"IDLE".equals(p.netState) && pts != null && !pts.isEmpty()) {

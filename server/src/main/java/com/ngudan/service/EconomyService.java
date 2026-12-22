@@ -85,8 +85,13 @@ public class EconomyService {
             JsonNode save
     ) {}
 
+    public record SosAssistSettlement(
+            ObjectNode rescuerSave,
+            ObjectNode targetSave
+    ) {}
+
     /**
-     * Authoritative fish sale at Lạch Quèn Market.
+     * Authoritative fish sale at Quỳnh Lập Market.
      * If `speciesId` is null/blank -> sells ALL fish in hold; otherwise sells that specific species.
      */
     @Transactional
@@ -154,7 +159,7 @@ public class EconomyService {
         if (totalSoldKg >= 500) {
             worldRoomRegistry.broadcastSystemChat(
                     "🐟 Tàu " + player.boatCode + " (" + player.displayName + ") vừa bán mẻ cá lớn "
-                            + formatNumber(totalSoldKg) + " kg tại Cảng Lạch Quèn (+" + formatVnd(totalRevenue) + ")!"
+                            + formatNumber(totalSoldKg) + " kg tại Cảng cá Quỳnh Lập (+" + formatVnd(totalRevenue) + ")!"
             );
         }
 
@@ -324,7 +329,7 @@ public class EconomyService {
                     bySpecies.put(sp, (int) Math.floor(kg * 0.6));
                 }
             }
-            message = "⚓ SAR-37 đã lai dắt tàu về cảng Lạch Quèn an toàn (-" + formatVnd(feePaid) + ").";
+            message = "⚓ SAR-37 đã lai dắt tàu về Cảng cá Quỳnh Lập an toàn (-" + formatVnd(feePaid) + ").";
         } else {
             return new EconomyActionResult(false, "Chế độ cứu hộ không hợp lệ.", 0, 0, null);
         }
@@ -502,6 +507,50 @@ public class EconomyService {
                 }
             }
         }
+    }
+
+    /**
+     * Authoritative Player-to-Player SOS Rescue Settlement (called on Quarkus worker pool):
+     * - Credits rescuer +500,000 VND (and updates Redis leaderboard)
+     * - Restores distressed target vessel to at least 45% Diesel Fuel & 45% Hull Integrity
+     */
+    @Transactional
+    public SosAssistSettlement settleSosAssistReward(Long rescuerId, Long targetId, long rewardVnd) {
+        long safeReward = Math.min(1_000_000L, Math.max(0L, rewardVnd));
+        Instant now = Instant.now();
+
+        ObjectNode rescuerRoot = null;
+        PlayerEntity rescuer = PlayerEntity.findById(rescuerId);
+        if (rescuer != null) {
+            PlayerSaveEntity rescuerSave = ensureSave(rescuer);
+            rescuerRoot = parseOrCreateRoot(rescuerSave);
+            long nextMoney = Math.max(0L, rescuerRoot.path("money").asLong(0L) + safeReward);
+            rescuerRoot.put("money", nextMoney);
+            ObjectNode rStats = ensureObject(rescuerRoot, "stats");
+            long nextEarned = Math.max(0L, rStats.path("totalMoneyEarnedVnd").asLong(0L) + safeReward);
+            rStats.put("totalMoneyEarnedVnd", nextEarned);
+            rescuerRoot.put("savedAt", now.toString());
+            persistSaveAndLeaderboard(rescuerSave, rescuerRoot, now);
+        }
+
+        ObjectNode targetRoot = null;
+        PlayerEntity target = PlayerEntity.findById(targetId);
+        if (target != null) {
+            PlayerSaveEntity targetSave = ensureSave(target);
+            targetRoot = parseOrCreateRoot(targetSave);
+            int sonarFuelLv = clampLevel(targetRoot.path("upgrades").path("sonarFuel").asInt(1));
+            double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+            double minRestoredFuel = Math.round(maxFuel * 0.45 * 10.0) / 10.0;
+            double curFuel = clampDouble(targetRoot.path("fuel").asDouble(0.0), 0.0, maxFuel);
+            double curHull = clampDouble(targetRoot.path("hullIntegrity").asDouble(0.0), 0.0, 100.0);
+
+            targetRoot.put("fuel", Math.max(curFuel, minRestoredFuel));
+            targetRoot.put("hullIntegrity", Math.max(curHull, 45.0));
+            targetRoot.put("savedAt", now.toString());
+            persistSaveAndLeaderboard(targetSave, targetRoot, now);
+        }
+
+        return new SosAssistSettlement(rescuerRoot, targetRoot);
     }
 
     /** Legitimate Cloud Reset ("Chơi lại từ đầu") back to Level-1 starter (3,000,000 VND). */

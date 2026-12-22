@@ -30,6 +30,8 @@ export interface RemotePlayerState {
   netPoints: [number, number][];
   hornActive: boolean;
   speaking: boolean;
+  sosActive: boolean;
+  sosReason: string;
 }
 
 export interface VhfAudioPacket {
@@ -46,6 +48,31 @@ export interface NpcVhfChatPacket {
   displayName: string;
   message: string;
   timestamp: number;
+}
+
+export interface SosAlertPacket {
+  senderId: number;
+  boatCode: string;
+  displayName: string;
+  x: number;
+  z: number;
+  reason: string;
+  timestamp: number;
+}
+
+export interface SosResolvedPacket {
+  targetId: number;
+  targetBoatCode: string;
+  rescuerId: number;
+  rescuerBoatCode: string;
+  rescuerName: string;
+  reward: number;
+  save: PlayerSaveData | null;
+}
+
+export interface SosCancelledPacket {
+  playerId: number;
+  boatCode: string;
 }
 
 export interface VoiceSpeakingEvent {
@@ -132,6 +159,9 @@ export interface MultiplayerClientCallbacks {
   onChatMessage?: (message: VhfChatMessage) => void;
   onChatHistory?: (messages: VhfChatMessage[]) => void;
   onNpcVhfChat?: (packet: NpcVhfChatPacket) => void;
+  onSosAlert?: (packet: SosAlertPacket) => void;
+  onSosResolved?: (packet: SosResolvedPacket) => void;
+  onSosCancelled?: (packet: SosCancelledPacket) => void;
   onSessionRejected?: (code: number, reason: string) => void;
 }
 
@@ -442,6 +472,21 @@ export class MultiplayerClient {
     });
   }
 
+  public sendSosStart(reason: string): void {
+    this.sendRawJson({
+      type: 'sos_start',
+      reason: (reason.trim() || 'Khẩn cấp').slice(0, 40),
+    });
+  }
+
+  public sendSosCancel(): void {
+    this.sendRawJson({ type: 'sos_cancel' });
+  }
+
+  public sendSosAssist(targetId: number): void {
+    this.sendRawJson({ type: 'sos_assist', targetId });
+  }
+
   private sendRawJson(payload: Record<string, unknown>): void {
     if (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) return;
     try {
@@ -583,6 +628,8 @@ export class MultiplayerClient {
           netPoints,
           hornActive: Boolean(p.hornActive),
           speaking: Boolean(p.speaking),
+          sosActive: Boolean(p.sosActive),
+          sosReason: typeof p.sosReason === 'string' ? p.sosReason : '',
         });
       }
 
@@ -704,7 +751,7 @@ export class MultiplayerClient {
         const displayName =
           typeof parsed.displayName === 'string' && parsed.displayName.trim().length > 0
             ? parsed.displayName.trim()
-            : 'Ngư dân Lạch Quèn';
+            : 'Ngư dân Quỳnh Lập';
         this.callbacks.onNpcVhfChat?.({
           boatCode,
           displayName,
@@ -712,6 +759,34 @@ export class MultiplayerClient {
           timestamp: Number(parsed.timestamp) || Date.now(),
         });
       }
+    } else if (type === 'sos_alert') {
+      this.callbacks.onSosAlert?.({
+        senderId: Number(parsed.senderId) || 0,
+        boatCode: typeof parsed.boatCode === 'string' ? parsed.boatCode : 'NA-00000-TS',
+        displayName: typeof parsed.displayName === 'string' ? parsed.displayName : 'Thuyền trưởng',
+        x: Number(parsed.x) || 0,
+        z: Number(parsed.z) || 0,
+        reason: typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason : 'Khẩn cấp',
+        timestamp: Number(parsed.timestamp) || Date.now(),
+      });
+    } else if (type === 'sos_resolved') {
+      this.callbacks.onSosResolved?.({
+        targetId: Number(parsed.targetId) || 0,
+        targetBoatCode:
+          typeof parsed.targetBoatCode === 'string' ? parsed.targetBoatCode : 'NA-00000-TS',
+        rescuerId: Number(parsed.rescuerId) || 0,
+        rescuerBoatCode:
+          typeof parsed.rescuerBoatCode === 'string' ? parsed.rescuerBoatCode : 'NA-00000-TS',
+        rescuerName:
+          typeof parsed.rescuerName === 'string' ? parsed.rescuerName : 'Thuyền trưởng',
+        reward: Number(parsed.reward) || 500_000,
+        save: parsed.save ? sanitizePlayerSaveData(parsed.save) : null,
+      });
+    } else if (type === 'sos_cancelled') {
+      this.callbacks.onSosCancelled?.({
+        playerId: Number(parsed.playerId) || 0,
+        boatCode: typeof parsed.boatCode === 'string' ? parsed.boatCode : 'NA-00000-TS',
+      });
     } else if (type === 'CHAT_HISTORY') {
       const rawArr = Array.isArray(parsed.messages) ? parsed.messages : [];
       const history: VhfChatMessage[] = [];
