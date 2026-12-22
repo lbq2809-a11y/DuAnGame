@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  DailyOrdersState,
   EconomyTelemetry,
   FishHoldState,
   FishSpeciesId,
@@ -15,6 +16,7 @@ interface PortOverlayProps {
   economy: EconomyTelemetry;
   upgrades: UpgradeCardSnapshot[];
   stats: PlayerCareerStats;
+  dailyOrders: DailyOrdersState;
   onUndock: () => void;
   onSellSpecies: (speciesId: FishSpeciesId) => void;
   onSellAllFish: () => void;
@@ -22,6 +24,8 @@ interface PortOverlayProps {
   onBuyIce: (amount: number | 'full') => void;
   onRepairHull: () => void;
   onPurchaseUpgrade: (id: UpgradeCategoryId) => void;
+  onClaimDailyOrder: (orderId: string) => void;
+  onOpenAlmanac: () => void;
   onSaveNow: () => void;
   onResetProgress: () => void;
 }
@@ -85,6 +89,7 @@ export function PortOverlay({
   economy,
   upgrades,
   stats,
+  dailyOrders,
   onUndock,
   onSellSpecies,
   onSellAllFish,
@@ -92,6 +97,8 @@ export function PortOverlay({
   onBuyIce,
   onRepairHull,
   onPurchaseUpgrade,
+  onClaimDailyOrder,
+  onOpenAlmanac,
   onSaveNow,
   onResetProgress,
 }: PortOverlayProps) {
@@ -158,13 +165,22 @@ export function PortOverlay({
             </div>
             <h2 className="truncate text-sm font-bold text-white md:text-lg">{portName}</h2>
           </div>
-          <button
-            type="button"
-            onClick={onUndock}
-            className="shrink-0 cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-100 transition hover:border-sky-400/60 hover:bg-sky-500/25 hover:text-white md:px-3 md:text-xs"
-          >
-            ✕ Rời cảng <span className="hidden sm:inline">[E]</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenAlmanac}
+              className="cursor-pointer rounded-lg border border-teal-400/40 bg-teal-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-teal-200 transition hover:bg-teal-500/30 hover:text-white md:text-xs"
+            >
+              📖 <span className="hidden sm:inline">Sổ cá</span>
+            </button>
+            <button
+              type="button"
+              onClick={onUndock}
+              className="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-100 transition hover:border-sky-400/60 hover:bg-sky-500/25 hover:text-white md:px-3 md:text-xs"
+            >
+              ✕ Rời cảng <span className="hidden sm:inline">[E]</span>
+            </button>
+          </div>
         </div>
 
         {/* Compact Summary Strip: Money, Hold, Fuel, Ice, Hull */}
@@ -258,6 +274,74 @@ export function PortOverlay({
         <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5">
           {activeTab === 'market' && (
             <div className="space-y-3.5">
+              {/* Daily Orders Strip (2 rotating short port orders with claimable VND rewards) */}
+              {dailyOrders.orders.length > 0 && (
+                <div className="rounded-xl border border-amber-400/30 bg-amber-950/20 p-2.5 sm:p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold tracking-wide text-amber-300 uppercase">
+                      📋 Đơn Hàng Hằng Ngày ({dailyOrders.dateKey})
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Hoàn thành tại chợ cá để nhận thưởng
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {dailyOrders.orders.map((ord) => {
+                      const pct = Math.min(100, Math.round((ord.progress / Math.max(1, ord.target)) * 100));
+                      return (
+                        <div
+                          key={ord.id}
+                          className="flex flex-col justify-between gap-1.5 rounded-lg border border-white/10 bg-slate-950/75 p-2.5 text-[11px]"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-white">{ord.title}</div>
+                              <div className="text-[10px] text-slate-400">
+                                Tiến độ:{' '}
+                                <span className="font-mono font-semibold text-sky-300 tabular-nums">
+                                  {ord.progress}/{ord.target}
+                                  {ord.kind === 'deliver_species' || ord.kind === 'total_sell_kg'
+                                    ? ' kg'
+                                    : ' chuyến'}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="shrink-0 rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+                              +{formatVnd(ord.rewardVnd)}
+                            </span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              style={{ width: `${pct}%` }}
+                              className={`h-full rounded-full transition-[width] ${
+                                ord.claimed
+                                  ? 'bg-emerald-500'
+                                  : ord.completed
+                                    ? 'bg-amber-400'
+                                    : 'bg-sky-400'
+                              }`}
+                            />
+                          </div>
+                          {ord.claimed ? (
+                            <div className="text-right text-[10px] font-semibold text-emerald-300">
+                              ✓ Đã nhận thưởng
+                            </div>
+                          ) : ord.completed ? (
+                            <button
+                              type="button"
+                              onClick={() => onClaimDailyOrder(ord.id)}
+                              className="w-full cursor-pointer rounded-md border border-amber-300 bg-amber-400/90 py-1 text-[11px] font-black text-slate-950 shadow transition hover:bg-amber-300"
+                            >
+                              🎁 Nhận thưởng +{formatVnd(ord.rewardVnd)}
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Freshness & Hold Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/70 px-3.5 py-2.5 text-xs">
                 <div className="flex items-center gap-2">

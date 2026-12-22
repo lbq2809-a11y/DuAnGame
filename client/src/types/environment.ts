@@ -85,12 +85,23 @@ export interface FishHoldState {
   bySpeciesKg: Record<FishSpeciesId, number>;
 }
 
+export interface CatchRecordHighlight {
+  speciesId: FishSpeciesId;
+  speciesName: string;
+  haulKg: number;
+  specimenKg: number;
+  isNewSpecies: boolean;
+  isNewRecord: boolean;
+}
+
 export interface CatchSummaryEvent {
   id: number;
   totalKg: number;
   bySpeciesKg: Record<FishSpeciesId, number>;
   wasEmpty: boolean;
   holdFullClipped: boolean;
+  /** Newly unlocked Almanac species & broken personal records from this haul */
+  highlights?: CatchRecordHighlight[];
 }
 
 export interface PurseSeineTelemetry {
@@ -123,6 +134,8 @@ export interface SonarSchoolBlip {
   /** Echo intensity [0..1] combining density & shallowness (green -> yellow -> red-orange) */
   densityScore: number;
   spooked: boolean;
+  /** True for the guaranteed near-channel starter school when fish hold is empty */
+  isStarterTarget?: boolean;
 }
 
 export interface SonarBuoyBlip {
@@ -150,6 +163,8 @@ export interface SonarRemoteBoatBlip {
   /** Relative heading angle in radians (0 = pointing straight up on Heading-Up Sonar) */
   relYaw: number;
   lightOn: boolean;
+  /** True for autonomous AI NPC fishing vessels (rendered in distinct warm amber on Sonar) */
+  isNpc?: boolean;
 }
 
 export type MultiplayerConnectionStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting';
@@ -414,6 +429,51 @@ export interface WeatherTelemetry {
   stormWarningSeconds: number;
 }
 
+export interface FishAlmanacEntry {
+  speciesId: FishSpeciesId;
+  discovered: boolean;
+  totalCaughtKg: number;
+  bestHaulKg: number;
+  /** Heaviest individual fish specimen caught (kg) */
+  recordSpecimenKg: number;
+}
+
+export type FishAlmanacData = Record<FishSpeciesId, FishAlmanacEntry>;
+
+export type DailyOrderKind = 'deliver_species' | 'fresh_delivery' | 'total_sell_kg';
+
+export interface DailyOrderItem {
+  id: string;
+  kind: DailyOrderKind;
+  title: string;
+  description: string;
+  speciesId?: FishSpeciesId;
+  minFreshnessPct?: number;
+  target: number;
+  progress: number;
+  rewardVnd: number;
+  completed: boolean;
+  claimed: boolean;
+}
+
+export interface DailyOrdersState {
+  /** Calendar date key YYYY-MM-DD */
+  dateKey: string;
+  orders: DailyOrderItem[];
+}
+
+export interface TripSummaryData {
+  id: number;
+  totalSoldKg: number;
+  avgFreshnessPct: number;
+  grossRevenueVnd: number;
+  supplyCostVnd: number;
+  netProfitVnd: number;
+  bySpeciesKg: Record<FishSpeciesId, number>;
+  newSpeciesNames: string[];
+  newRecordLabels: string[];
+}
+
 export interface EngineMetrics {
   fps: number;
   frameTimeMs: number;
@@ -433,4 +493,10 @@ export interface EngineMetrics {
   saveStatus: SaveStatusTelemetry;
   /** Nearest online vessel within 40m eligible for Alongside Trade ([K]) */
   nearbyTradeBoat: NearbyTradeCandidate | null;
+  /** Fish Almanac (Sổ Tay Ngư Dân) progress & records */
+  almanac: FishAlmanacData;
+  /** Today's 2 Port Daily Orders */
+  dailyOrders: DailyOrdersState;
+  /** Number of active autonomous NPC vessels currently populating the sea */
+  npcBoatCount: number;
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type {
   BoatNavigationTelemetry,
   CatchSummaryEvent,
+  DailyOrdersState,
   EconomyTelemetry,
   FishingLightTelemetry,
   FishSpeciesId,
@@ -37,6 +38,8 @@ interface MaritimeHUDProps {
   weather: WeatherTelemetry;
   upgrades: UpgradeCardSnapshot[];
   stats: PlayerCareerStats;
+  dailyOrders: DailyOrdersState;
+  npcBoatCount: number;
   saveStatus: SaveStatusTelemetry;
   cloudSynced: boolean;
   multiplayer: MultiplayerStatusTelemetry;
@@ -66,6 +69,8 @@ interface MaritimeHUDProps {
   onBuyIce: (amount: number | 'full') => void;
   onRepairHull: () => void;
   onPurchaseUpgrade: (id: UpgradeCategoryId) => void;
+  onClaimDailyOrder: (orderId: string) => void;
+  onOpenAlmanac: () => void;
   onSaveNow: () => void;
   onResetProgress: () => void;
   onRequestSeaRefuel: () => void;
@@ -177,6 +182,8 @@ export function MaritimeHUD({
   weather,
   upgrades,
   stats,
+  dailyOrders,
+  npcBoatCount,
   saveStatus,
   cloudSynced,
   multiplayer,
@@ -206,6 +213,8 @@ export function MaritimeHUD({
   onBuyIce,
   onRepairHull,
   onPurchaseUpgrade,
+  onClaimDailyOrder,
+  onOpenAlmanac,
   onSaveNow,
   onResetProgress,
   onRequestSeaRefuel,
@@ -222,6 +231,7 @@ export function MaritimeHUD({
   onCancelPendingTrade,
 }: MaritimeHUDProps) {
   const [showHoldDetails, setShowHoldDetails] = useState(false);
+  const [showOrdersPopover, setShowOrdersPopover] = useState(false);
   const [vhfOpen, setVhfOpen] = useState(false);
   const [showSavedBadge, setShowSavedBadge] = useState(false);
   const [activeToast, setActiveToast] = useState<CatchSummaryEvent | null>(null);
@@ -317,6 +327,12 @@ export function MaritimeHUD({
   const icePct = Math.min(100, Math.round((economy.iceKg / economy.maxIceKg) * 100));
   const hullPct = Math.min(100, Math.round(economy.hullPct));
   const freshnessPct = Math.round(economy.freshnessPct);
+  const completedOrdersCount = dailyOrders.orders.filter((o) => o.completed).length;
+  const claimableOrdersCount = dailyOrders.orders.filter((o) => o.completed && !o.claimed).length;
+  const totalVesselsOnSea =
+    multiplayer.status === 'connected'
+      ? multiplayer.onlineCount + npcBoatCount
+      : 1 + npcBoatCount;
   const freshnessColor =
     freshnessPct >= 85
       ? 'text-emerald-300'
@@ -392,23 +408,23 @@ export function MaritimeHUD({
                 }`}
                 title={
                   multiplayer.status === 'connected'
-                    ? `Đang kết nối Multiplayer (${multiplayer.onlineCount} tàu trên biển)`
+                    ? `Đang kết nối Multiplayer (${multiplayer.onlineCount} thuyền trưởng Online + ${npcBoatCount} tàu NPC)`
                     : multiplayer.status === 'reconnecting'
                       ? 'Mất kết nối tạm thời — đang tự kết nối lại'
-                      : 'Chế độ Offline'
+                      : `Chế độ Offline (${totalVesselsOnSea} tàu trên biển cùng đội NPC)`
                 }
               >
                 {multiplayer.status === 'connected'
                   ? isCompactScreen
-                    ? `🟢${multiplayer.onlineCount}`
-                    : `🟢 ${multiplayer.onlineCount} tàu ngoài khơi`
+                    ? `🟢${totalVesselsOnSea}`
+                    : `🟢 ${totalVesselsOnSea} tàu ngoài khơi`
                   : multiplayer.status === 'connecting' || multiplayer.status === 'reconnecting'
                     ? isCompactScreen
                       ? '🟡…'
                       : '🟡 Đang nối...'
                     : isCompactScreen
-                      ? '⚪'
-                      : '⚪ Offline'}
+                      ? `⛵${totalVesselsOnSea}`
+                      : `⛵ ${totalVesselsOnSea} tàu (Offline)`}
               </span>
             </div>
 
@@ -548,13 +564,30 @@ export function MaritimeHUD({
                 Mẻ lưới trống — Hãy bật đèn [L] gom cá dày hơn trước khi vây!
               </div>
             ) : (
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 <div className="text-sm font-bold text-emerald-300">
-                  Thu hoạch mẻ lưới: +{activeToast.totalKg.toLocaleString('vi-VN')} kg!
+                  🎉 Thu hoạch mẻ lưới: +{activeToast.totalKg.toLocaleString('vi-VN')} kg!
                 </div>
                 {toastSpeciesParts.length > 0 && (
                   <div className="text-[11px] text-slate-200">
                     {toastSpeciesParts.join(' · ')}
+                  </div>
+                )}
+                {activeToast.highlights && activeToast.highlights.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-center gap-1 pt-0.5">
+                    {activeToast.highlights.map((hl) => (
+                      <span
+                        key={`${hl.speciesId}_${hl.isNewSpecies ? 'new' : 'rec'}`}
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-black tracking-wide ${
+                          hl.isNewSpecies
+                            ? 'border-emerald-300/80 bg-emerald-500/25 text-emerald-200'
+                            : 'border-amber-300/85 bg-amber-500/25 text-amber-200'
+                        }`}
+                      >
+                        {hl.isNewSpecies ? '✨ MỚI!' : '🏆 KỶ LỤC!'} {hl.speciesName} (
+                        {hl.haulKg.toLocaleString('vi-VN')} kg)
+                      </span>
+                    ))}
                   </div>
                 )}
                 {activeToast.holdFullClipped && (
@@ -905,6 +938,23 @@ export function MaritimeHUD({
           isPortraitMobile ? 'max-w-[50vw]' : 'max-w-[46vw] sm:max-w-none'
         }`}
       >
+        {/* Low Fuel / Low Ice Return-to-Port Visual Alert Strip (< 25%) */}
+        {!port.isDocked && !rescue.active && !economy.fuelOut && fuelPct < 25 && (
+          <div className="pointer-events-none animate-pulse rounded-lg border border-amber-400/75 bg-amber-950/90 px-2.5 py-1 text-[10px] font-bold text-amber-200 shadow-lg backdrop-blur-md">
+            ⚠️ Cẩn thận: Dầu sắp cạn ({fuelPct}%), nên quay về cảng!
+          </div>
+        )}
+        {!port.isDocked &&
+          !rescue.active &&
+          !economy.fuelOut &&
+          fuelPct >= 25 &&
+          purseSeine.hold.usedKg > 0 &&
+          icePct < 25 && (
+            <div className="pointer-events-none animate-pulse rounded-lg border border-cyan-400/70 bg-cyan-950/90 px-2.5 py-1 text-[10px] font-bold text-cyan-200 shadow-lg backdrop-blur-md">
+              🧊 Đá lạnh sắp hết ({icePct}%), nên về cảng bán cá sớm!
+            </div>
+          )}
+
         {/* Compact Glassmorphism Survival Resources Bar (Money, Diesel, Ice, Hull) */}
         <div
           className={`pointer-events-auto rounded-xl border border-white/15 bg-slate-950/75 text-slate-200 shadow-xl backdrop-blur-md ${
@@ -1029,6 +1079,59 @@ export function MaritimeHUD({
           </div>
         </div>
 
+        {/* Expandable Daily Orders Popover */}
+        {showOrdersPopover && dailyOrders.orders.length > 0 && (
+          <div className="pointer-events-auto w-64 space-y-2 rounded-xl border border-amber-400/40 bg-slate-950/92 p-2.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
+            <div className="flex items-center justify-between border-b border-white/10 pb-1">
+              <span className="font-bold text-amber-300">📋 Đơn hàng hằng ngày</span>
+              <button
+                type="button"
+                onClick={() => setShowOrdersPopover(false)}
+                className="cursor-pointer rounded px-1 text-[10px] text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            {dailyOrders.orders.map((ord) => {
+              const pct = Math.min(100, Math.round((ord.progress / Math.max(1, ord.target)) * 100));
+              return (
+                <div key={ord.id} className="space-y-1 rounded-lg border border-white/10 bg-slate-900/75 p-2 text-[10px]">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-semibold text-white">{ord.title}</span>
+                    <span className="shrink-0 font-mono font-bold text-amber-300">
+                      +{(ord.rewardVnd / 1000).toLocaleString('vi-VN')}k
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[9px] text-slate-400">
+                    <span>
+                      {ord.progress}/{ord.target}
+                      {ord.kind === 'deliver_species' || ord.kind === 'total_sell_kg'
+                        ? ' kg'
+                        : ' chuyến'}
+                    </span>
+                    <span>{ord.claimed ? '✓ Đã nhận' : ord.completed ? 'Sẵn sàng nhận!' : `${pct}%`}</span>
+                  </div>
+                  <div className="h-1 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      style={{ width: `${pct}%` }}
+                      className={`h-full rounded-full ${ord.completed ? 'bg-amber-400' : 'bg-sky-400'}`}
+                    />
+                  </div>
+                  {ord.completed && !ord.claimed && (
+                    <button
+                      type="button"
+                      onClick={() => onClaimDailyOrder(ord.id)}
+                      className="mt-1 w-full cursor-pointer rounded bg-amber-400 py-1 text-[10px] font-black text-slate-950 hover:bg-amber-300"
+                    >
+                      🎁 Nhận thưởng
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {/* Expandable Fish Hold Breakdown Popover */}
         {showHoldDetails && (
           <div className="pointer-events-auto w-60 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
@@ -1071,6 +1174,25 @@ export function MaritimeHUD({
               </span>
             )}
           </button>
+
+          {/* Compact Daily Orders Badge */}
+          {dailyOrders.orders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowOrdersPopover((prev) => !prev)}
+              className={`cursor-pointer rounded-lg border font-semibold shadow-lg backdrop-blur-md transition ${
+                isCompactScreen ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-[11px]'
+              } ${
+                claimableOrdersCount > 0
+                  ? 'animate-pulse border-amber-300/80 bg-amber-500/25 text-amber-100'
+                  : 'border-white/15 bg-slate-950/75 text-amber-200 hover:border-amber-400/50'
+              }`}
+              title="Đơn hàng hằng ngày tại cảng Lạch Quèn"
+            >
+              📋{isCompactScreen ? '' : ' Đơn:'} {completedOrdersCount}/{dailyOrders.orders.length}
+              {claimableOrdersCount > 0 && ' 🎁'}
+            </button>
+          )}
 
           {!touchControlsActive && (
             <>
@@ -1428,6 +1550,7 @@ export function MaritimeHUD({
           economy={economy}
           upgrades={upgrades}
           stats={stats}
+          dailyOrders={dailyOrders}
           onUndock={onToggleDock}
           onSellSpecies={onSellSpecies}
           onSellAllFish={onSellAllFish}
@@ -1435,6 +1558,8 @@ export function MaritimeHUD({
           onBuyIce={onBuyIce}
           onRepairHull={onRepairHull}
           onPurchaseUpgrade={onPurchaseUpgrade}
+          onClaimDailyOrder={onClaimDailyOrder}
+          onOpenAlmanac={onOpenAlmanac}
           onSaveNow={onSaveNow}
           onResetProgress={onResetProgress}
         />

@@ -13,12 +13,15 @@ import type {
   GraphicsQuality,
   PlayerCareerStats,
   RescuePhase,
+  TripSummaryData,
   UpgradeCategoryId,
+  VhfChatMessage,
   WeatherStateId,
 } from '../../types/environment';
 import { WakeSystem } from '../effects/WakeSystem';
 import { createBoatVisualRig, type BoatVisualRig } from '../entities/BoatModel';
 import { FishSystem } from '../entities/FishSystem';
+import { NpcFleetSystem } from '../entities/NpcFleetSystem';
 import { OceanSystem } from '../environment/OceanSystem';
 import { PORT_DOCKING_ZONE, PORT_NAME, PortSystem } from '../environment/PortSystem';
 import { SkySystem } from '../environment/SkySystem';
@@ -30,6 +33,7 @@ import { CollisionSystem, type TetheredColliderState } from '../physics/Collisio
 import { AudioSystem } from '../systems/AudioSystem';
 import { EconomyResourceSystem } from '../systems/EconomyResourceSystem';
 import { FishingLightSystem } from '../systems/FishingLightSystem';
+import { ProgressionSystem } from '../systems/ProgressionSystem';
 import { PurseSeineSystem } from '../systems/PurseSeineSystem';
 import { RescueSystem, type TowableVesselTarget } from '../systems/RescueSystem';
 import {
@@ -59,6 +63,8 @@ export interface GameEngineOptions {
   onOpenChat?: () => void;
   onToggleLeaderboard?: () => void;
   onOnlineRescueComplete?: (mode: 'REFUEL_AT_SEA' | 'TOW_TO_PORT', wasHullFailure: boolean) => void;
+  onNpcVhfMessage?: (msg: VhfChatMessage) => void;
+  onTripSummary?: (summary: TripSummaryData) => void;
 }
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -113,10 +119,12 @@ export class GameEngine {
   private readonly purseSeineSystem: PurseSeineSystem;
   private readonly economySystem: EconomyResourceSystem;
   private readonly upgradeSystem: UpgradeSystem;
+  private readonly progressionSystem: ProgressionSystem;
   private readonly rescueSystem: RescueSystem;
   private readonly audioSystem: AudioSystem;
   private readonly wakeSystem: WakeSystem;
   private readonly remoteBoatsManager: RemoteBoatsManager;
+  private readonly npcFleetSystem: NpcFleetSystem;
   private readonly playerTowTarget: TowableVesselTarget;
   private readonly playerBowAttachLocal = new THREE.Vector3(0, 1.85, -7.45);
   private readonly channelBuoys: ChannelBuoysSystem;
@@ -137,6 +145,7 @@ export class GameEngine {
   private readonly onSaveData?: (data: PlayerSaveData, manual: boolean) => void;
   private readonly onLocalHornChange?: (active: boolean) => void;
   private readonly onLocalImmediateSync?: () => void;
+  private readonly onTripSummary?: (summary: TripSummaryData) => void;
   private sonarVisible = true;
   private multiplayerSyncActive = false;
   private lastRescuePhase: RescuePhase = 'IDLE';
@@ -154,6 +163,7 @@ export class GameEngine {
   private readonly activeCanvasPointers = new Map<number, { x: number; y: number }>();
   private lastPinchDistance: number | null = null;
   private cameraShakeTimer = 0;
+  private cameraShakeDuration = 0.45;
   private cameraShakeStrength = 0;
   private prevBoatX = 0;
   private prevBoatZ = 0;
@@ -200,6 +210,7 @@ export class GameEngine {
     this.onSaveData = options.onSaveData;
     this.onLocalHornChange = options.onLocalHornChange;
     this.onLocalImmediateSync = options.onLocalImmediateSync;
+    this.onTripSummary = options.onTripSummary;
     this.audioSystem = new AudioSystem();
 
     const width = Math.max(this.container.clientWidth, 1);
@@ -288,6 +299,10 @@ export class GameEngine {
 
     this.wakeSystem = new WakeSystem(this.scene);
     this.remoteBoatsManager = new RemoteBoatsManager(this.scene);
+    this.npcFleetSystem = new NpcFleetSystem(this.scene);
+    this.npcFleetSystem.setOnNpcVhfMessage((msg) => {
+      options.onNpcVhfMessage?.(msg);
+    });
 
     // 6. 5 Red/Green Channel Navigation Buoys registered as physical tethered colliders
     this.channelBuoys = this.createChannelBuoys();
@@ -309,8 +324,7 @@ export class GameEngine {
         onLightningStrike: (strike) => {
           this.audioSystem.triggerLightningThunder(strike.intensity, strike.delaySec, () => {
             if (strike.intensity >= 0.85) {
-              this.cameraShakeStrength = 0.34 * strike.intensity;
-              this.cameraShakeTimer = 0.45;
+              this.triggerCameraShake(0.45, 0.34 * strike.intensity);
             }
           });
         },
@@ -318,17 +332,26 @@ export class GameEngine {
       options.isMobile ?? false,
     );
     this.upgradeSystem = new UpgradeSystem();
-    this.purseSeineSystem.setOnCatchAdded((addedKg, prevKg, newKg, clipped) => {
+    this.progressionSystem = new ProgressionSystem();
+    this.purseSeineSystem.setOnCatchAdded((addedKg, prevKg, newKg, clipped, addedBySpeciesKg) => {
       if (addedKg > 0 || clipped) {
         this.economySystem.onFishCaught(addedKg, prevKg, newKg, clipped);
       }
       this.audioSystem.playHaulComplete(addedKg > 0);
+      const highlights = addedKg > 0 ? this.progressionSystem.recordHaul(addedBySpeciesKg) : [];
       if (addedKg > 0) {
+        this.fishSystem.clearStarterTargetHighlight();
+        // Juicy short camera shake + achievement chime when unlocking a new species or beating a kg record
+        this.triggerCameraShake(0.32, Math.min(0.24, 0.11 + addedKg * 0.00028));
+        if (highlights.length > 0) {
+          this.audioSystem.playPortAction('upgrade');
+        }
         this.stats.totalHauls += 1;
         this.stats.totalFishCaughtKg += addedKg;
         this.saveProgressNow(false);
       }
       this.telemetryDirty = true;
+      return highlights;
     });
 
     this.playerTowTarget = {
@@ -721,6 +744,9 @@ export class GameEngine {
     this.weatherSystem.setExternalControl(active);
     if (!active) {
       this.remoteBoatsManager.clearAll();
+      this.npcFleetSystem.syncTargetNpcCount(0);
+    } else {
+      this.npcFleetSystem.syncTargetNpcCount(this.remoteBoatsManager.getRemoteCount());
     }
     this.telemetryDirty = true;
   }
@@ -732,6 +758,7 @@ export class GameEngine {
   ): void {
     if (this.disposed) return;
     this.remoteBoatsManager.applySnapshot(snapshot.players, localPlayerId);
+    this.npcFleetSystem.syncTargetNpcCount(this.remoteBoatsManager.getRemoteCount());
 
     // Clean 1-way authoritative time sync from Server when Online (never fight local clock!)
     if (this.multiplayerSyncActive && !this.timePaused) {
@@ -758,6 +785,7 @@ export class GameEngine {
   public removeRemotePlayer(playerId: number | string): void {
     if (this.disposed) return;
     this.remoteBoatsManager.removePlayer(playerId);
+    this.npcFleetSystem.syncTargetNpcCount(this.remoteBoatsManager.getRemoteCount());
   }
 
   /** Plays a distance-attenuated air horn when another vessel blows its horn within 280m. */
@@ -815,6 +843,9 @@ export class GameEngine {
       timeOfDay: this.timeOfDay,
     });
     this.stats = { ...saveData.stats };
+    if (saveData.almanac || saveData.dailyOrders) {
+      this.progressionSystem.restoreFromSave(saveData.almanac, saveData.dailyOrders);
+    }
     this.savedAtIso = saveData.savedAt;
     this.saveSeq += 1;
 
@@ -950,6 +981,12 @@ export class GameEngine {
       timeOfDay: loadedSave.world.timeOfDay,
     });
     this.stats = { ...loadedSave.stats };
+    this.progressionSystem.restoreFromSave(loadedSave.almanac, loadedSave.dailyOrders);
+    if (this.purseSeineSystem.getHoldState().usedKg === 0) {
+      this.fishSystem.ensureStarterSchoolNearChannel();
+    } else {
+      this.fishSystem.clearStarterTargetHighlight();
+    }
     this.savedAtIso = loadedSave.savedAt;
     this.autoSaveTimer = 0;
     this.setTimeOfDay(loadedSave.world.timeOfDay);
@@ -988,6 +1025,8 @@ export class GameEngine {
       totalMoneyEarnedVnd: 0,
       totalHauls: 0,
     };
+    this.progressionSystem.reset();
+    this.fishSystem.ensureStarterSchoolNearChannel();
     this.savedAtIso = null;
     this.autoSaveTimer = 0;
 
@@ -1072,6 +1111,8 @@ export class GameEngine {
         weather: this.weatherSystem.getTargetState(),
       },
       stats: { ...this.stats },
+      almanac: this.progressionSystem.getAlmanacSnapshot(),
+      dailyOrders: this.progressionSystem.getDailyOrdersSnapshot(),
     };
   }
 
@@ -1148,15 +1189,32 @@ export class GameEngine {
 
   public sellFishSpecies(speciesId: FishSpeciesId): void {
     if (this.disposed || !this.isDocked) return;
+    const freshnessBefore = this.economySystem.getTelemetry().freshnessPct;
     const soldKg = this.purseSeineSystem.removeSpeciesFromHold(speciesId);
     if (soldKg > 0) {
-      const revenue = this.economySystem.creditFishSale(
-        speciesId,
-        soldKg,
-        this.purseSeineSystem.getHoldState().usedKg,
-      );
+      const remainingKg = this.purseSeineSystem.getHoldState().usedKg;
+      const revenue = this.economySystem.creditFishSale(speciesId, soldKg, remainingKg);
       this.stats.totalMoneyEarnedVnd += revenue;
       this.audioSystem.playPortAction('sell');
+
+      const soldMap: Record<FishSpeciesId, number> = {
+        ca_com: 0,
+        ca_nuc: 0,
+        ca_trich: 0,
+        ca_ngu: 0,
+      };
+      soldMap[speciesId] = soldKg;
+      const summary = this.progressionSystem.recordFishSale(
+        soldMap,
+        revenue,
+        freshnessBefore,
+        remainingKg,
+        false,
+      );
+      if (summary) {
+        this.onTripSummary?.(summary);
+      }
+
       this.saveProgressNow(false);
       this.telemetryDirty = true;
     }
@@ -1166,17 +1224,89 @@ export class GameEngine {
     if (this.disposed || !this.isDocked) return;
     const hold = this.purseSeineSystem.getHoldState();
     if (hold.usedKg <= 0) return;
+    const freshnessBefore = this.economySystem.getTelemetry().freshnessPct;
     const soldBySpecies = this.purseSeineSystem.clearHold();
     const revenue = this.economySystem.creditSellAllFish(soldBySpecies);
     this.stats.totalMoneyEarnedVnd += revenue;
     this.audioSystem.playPortAction('sell');
+
+    const summary = this.progressionSystem.recordFishSale(
+      soldBySpecies,
+      revenue,
+      freshnessBefore,
+      0,
+      true,
+    );
+    if (summary) {
+      this.onTripSummary?.(summary);
+    }
+
     this.saveProgressNow(false);
     this.telemetryDirty = true;
+  }
+
+  /** Records an authoritative Online market sale into Daily Orders & Trip Summary modal. */
+  public recordOnlineSale(
+    soldBySpecies: Record<FishSpeciesId, number>,
+    grossRevenueVnd: number,
+    freshnessBeforePct: number,
+    remainingHoldKg: number,
+    isSellAll: boolean,
+  ): void {
+    if (this.disposed) return;
+    const summary = this.progressionSystem.recordFishSale(
+      soldBySpecies,
+      grossRevenueVnd,
+      freshnessBeforePct,
+      remainingHoldKg,
+      isSellAll,
+    );
+    if (summary) {
+      this.onTripSummary?.(summary);
+    }
+    this.telemetryDirty = true;
+  }
+
+  /** Records supply cost spent via Online refill endpoint into the active trip ledger. */
+  public recordOnlineSupplyCost(costVnd: number): void {
+    if (this.disposed) return;
+    this.progressionSystem.recordSupplyCost(costVnd);
+  }
+
+  /** Claims a completed Daily Order reward in Offline mode. */
+  public claimDailyOrderOffline(orderId: string): boolean {
+    if (this.disposed) return false;
+    const res = this.progressionSystem.claimDailyOrderLocal(orderId);
+    if (!res.ok) return false;
+    this.economySystem.creditBonusReward(res.rewardVnd, res.title);
+    this.stats.totalMoneyEarnedVnd += res.rewardVnd;
+    this.audioSystem.playPortAction('upgrade');
+    this.saveProgressNow(false);
+    this.telemetryDirty = true;
+    return true;
+  }
+
+  /** Quick CTA from Trip Summary Modal (Offline): tops up diesel if needed and sails out immediately. */
+  public quickRefuelAndUndockOffline(): void {
+    if (this.disposed) return;
+    if (this.isDocked) {
+      if (!this.economySystem.buyFuel('full')) {
+        this.economySystem.buyFuel(50);
+      }
+      const spent = this.economySystem.getLastSupplySpendCostVnd();
+      if (spent > 0) {
+        this.progressionSystem.recordSupplyCost(spent);
+        this.boatController.setFuelDisabled(false);
+        this.audioSystem.playPortAction('fuel');
+      }
+      this.toggleDock();
+    }
   }
 
   public buyFuel(amount: number | 'full'): void {
     if (this.disposed || !this.isDocked) return;
     if (this.economySystem.buyFuel(amount)) {
+      this.progressionSystem.recordSupplyCost(this.economySystem.getLastSupplySpendCostVnd());
       this.boatController.setFuelDisabled(false);
       this.audioSystem.playPortAction('fuel');
       this.saveProgressNow(false);
@@ -1187,6 +1317,7 @@ export class GameEngine {
   public buyIce(amount: number | 'full'): void {
     if (this.disposed || !this.isDocked) return;
     if (this.economySystem.buyIce(amount)) {
+      this.progressionSystem.recordSupplyCost(this.economySystem.getLastSupplySpendCostVnd());
       this.audioSystem.playPortAction('ice');
       this.saveProgressNow(false);
       this.telemetryDirty = true;
@@ -1196,6 +1327,7 @@ export class GameEngine {
   public repairHullFull(): void {
     if (this.disposed || !this.isDocked) return;
     if (this.economySystem.repairHullFull()) {
+      this.progressionSystem.recordSupplyCost(this.economySystem.getLastSupplySpendCostVnd());
       this.boatController.setSpeedLimitMultiplier(1.0);
       this.audioSystem.playPortAction('repair');
       this.saveProgressNow(false);
@@ -1284,6 +1416,9 @@ export class GameEngine {
       this.isDocked = false;
       this.boatCollisionGraceTimer = 5.0;
       this.boatController.setControlsLocked(false);
+      if (this.purseSeineSystem.getHoldState().usedKg === 0) {
+        this.fishSystem.ensureStarterSchoolNearChannel();
+      }
       this.saveProgressNow(false);
       this.telemetryDirty = true;
       return;
@@ -1361,6 +1496,12 @@ export class GameEngine {
     this.wakeSystem.onResize(pixelRatio);
     this.fishSystem.onResize(pixelRatio);
     this.purseSeineSystem.onResize(pixelRatio);
+  }
+
+  private triggerCameraShake(durationSec: number, strength: number): void {
+    this.cameraShakeDuration = Math.max(0.1, durationSec);
+    this.cameraShakeTimer = Math.max(this.cameraShakeTimer, this.cameraShakeDuration);
+    this.cameraShakeStrength = Math.max(this.cameraShakeStrength, strength);
   }
 
   private updateCamera(dt: number): void {
@@ -1442,14 +1583,17 @@ export class GameEngine {
       }
     }
 
-    // Subtle 0.45s shockwave camera shake when close thunder detonates
+    // Subtle shockwave camera shake (close thunder or juicy purse-seine haul catch!)
     if (this.cameraShakeTimer > 0) {
       this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dt);
-      const norm = this.cameraShakeTimer / 0.45;
+      const norm = this.cameraShakeTimer / Math.max(0.1, this.cameraShakeDuration);
       const amp = this.cameraShakeStrength * norm * norm;
       this.camera.position.x += Math.sin(this.elapsedSeconds * 58.0) * amp;
       this.camera.position.y += Math.cos(this.elapsedSeconds * 71.0) * amp * 0.72;
       this.camera.position.z += Math.sin(this.elapsedSeconds * 47.0 + 1.3) * amp;
+      if (this.cameraShakeTimer <= 0) {
+        this.cameraShakeStrength = 0;
+      }
     }
   }
 
@@ -1482,8 +1626,22 @@ export class GameEngine {
       }
     }
 
-    // 0c. Dynamic Offshore Weather (smooth wave/fog/overcast/rain/lightning & wind drift)
-    const weatherStep = this.weatherSystem.update(dt, this.camera, this.skySystem.lightingState);
+    // 0c. Dynamic Offshore Weather (slightly elevated wind/rain tension when far offshore > 280m or hold > 75%)
+    const distPortNow = this.portSystem.getDistanceToDock(
+      this.boatController.state.x,
+      this.boatController.state.z,
+    );
+    const holdNow = this.purseSeineSystem.getHoldState();
+    const holdRatioNow = holdNow.capacityKg > 0 ? holdNow.usedKg / holdNow.capacityKg : 0;
+    const offshoreTension = THREE.MathUtils.clamp((distPortNow - 280) / 240, 0, 1);
+    const fullHoldTension = THREE.MathUtils.clamp((holdRatioNow - 0.75) / 0.25, 0, 1);
+    const weatherTension = this.isDocked ? 0 : Math.max(offshoreTension, fullHoldTension);
+    const weatherStep = this.weatherSystem.update(
+      dt,
+      this.camera,
+      this.skySystem.lightingState,
+      weatherTension,
+    );
     this.skySystem.setWeatherModifiers(
       weatherStep.overcast,
       weatherStep.fogMult,
@@ -1701,7 +1859,7 @@ export class GameEngine {
       boatPose.z,
     );
 
-    // 4c. Update Online Multiplayer Remote Vessels (60 FPS interpolation + Gerstner waves + light disc)
+    // 4c. Update Online Multiplayer Remote Vessels & Autonomous NPC Fishing Fleet
     this.remoteBoatsManager.update(
       dt,
       this.elapsedSeconds,
@@ -1709,6 +1867,19 @@ export class GameEngine {
       this.camera,
       this.skySystem.lightingState,
     );
+    const liveWeatherTelemetry = this.weatherSystem.getTelemetry();
+    this.npcFleetSystem.update({
+      dt,
+      elapsedSeconds: this.elapsedSeconds,
+      waveIntensity: this.waveIntensity,
+      camera: this.camera,
+      lighting: this.skySystem.lightingState,
+      playerX: boatPose.x,
+      playerZ: boatPose.z,
+      weatherState: liveWeatherTelemetry.current,
+      stormWarningSeconds: liveWeatherTelemetry.stormWarningSeconds,
+      fishSystem: this.fishSystem,
+    });
 
     // 5. Update 5 physical channel buoys (live collider x/z + wave normal + knockback tilt)
     for (let i = 0; i < this.channelBuoys.entries.length; i++) {
@@ -1806,12 +1977,19 @@ export class GameEngine {
         this.purseSeineSystem.getLightBuoyState(),
         this.activeSonarRange,
       );
-      sonarSnapshot.remoteBoats = this.remoteBoatsManager.getSonarBlips(
+      const onlineBlips = this.remoteBoatsManager.getSonarBlips(
         boatPose.x,
         boatPose.z,
         boatPose.yaw,
         this.activeSonarRange,
       );
+      const npcBlips = this.npcFleetSystem.getSonarBlips(
+        boatPose.x,
+        boatPose.z,
+        boatPose.yaw,
+        this.activeSonarRange,
+      );
+      sonarSnapshot.remoteBoats = onlineBlips.concat(npcBlips);
 
       this.onMetrics?.({
         fps: this.lastReportedFps,
@@ -1853,6 +2031,9 @@ export class GameEngine {
           this.multiplayerSyncActive && !this.isDocked && !this.rescueSystem.isActive()
             ? this.remoteBoatsManager.findNearestTradeCandidate(boatPose.x, boatPose.z, 40)
             : null,
+        almanac: this.progressionSystem.getAlmanacSnapshot(),
+        dailyOrders: this.progressionSystem.getDailyOrdersSnapshot(),
+        npcBoatCount: this.npcFleetSystem.getNpcCount(),
       });
     }
   };
@@ -1888,6 +2069,7 @@ export class GameEngine {
     this.fishSystem.dispose();
     this.wakeSystem.dispose();
     this.remoteBoatsManager.dispose();
+    this.npcFleetSystem.dispose();
     this.channelBuoys.dispose();
 
     this.scene.remove(this.boatRig.root);

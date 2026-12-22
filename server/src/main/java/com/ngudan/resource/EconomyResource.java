@@ -48,6 +48,11 @@ public class EconomyResource {
         public Boolean wasHullFailure;
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class ClaimOrderRequest {
+        public String orderId;
+    }
+
     @POST
     @Path("/sell")
     public Response sell(
@@ -136,6 +141,31 @@ public class EconomyResource {
                 playerIdOpt.get(),
                 req.mode,
                 Boolean.TRUE.equals(req.wasHullFailure)
+        );
+        if (!res.ok()) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(new ErrorResponse(res.message())).build();
+        }
+        return Response.ok(res).build();
+    }
+
+    @POST
+    @Path("/claim-order")
+    public Response claimDailyOrder(
+            @HeaderParam("Authorization") String authorizationHeader,
+            ClaimOrderRequest req
+    ) {
+        Optional<Long> playerIdOpt = sessionService.resolvePlayerIdFromHeader(authorizationHeader);
+        if (playerIdOpt.isEmpty()) {
+            return unauthorized();
+        }
+        if (req == null || req.orderId == null || req.orderId.isBlank()) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Thiếu mã đơn hàng hằng ngày."))
+                    .build();
+        }
+        EconomyService.EconomyActionResult res = economyService.claimDailyOrder(
+                playerIdOpt.get(),
+                req.orderId
         );
         if (!res.ok()) {
             return Response.status(Response.Status.BAD_REQUEST).entity(new ErrorResponse(res.message())).build();

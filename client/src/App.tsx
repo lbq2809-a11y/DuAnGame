@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameEngine } from './engine/core/GameEngine';
 import { loadAudioSettings } from './engine/systems/AudioSystem';
+import {
+  createDailyOrdersForDate,
+  createDefaultAlmanac,
+  getLocalDateKey,
+} from './engine/systems/ProgressionSystem';
 import type { PlayerSaveData } from './engine/systems/SaveSystem';
 import {
   clearStoredAuthSession,
+  economyClaimDailyOrder,
   economyRefill,
   economySellFish,
   economySettleRescue,
@@ -33,6 +39,7 @@ import type {
   TradeInviteEvent,
   TradeOfferPayload,
   TradeSessionState,
+  TripSummaryData,
   UpgradeCategoryId,
   VhfChatMessage,
   VoiceSpeakerInfo,
@@ -40,10 +47,12 @@ import type {
 } from './types/environment';
 import { AuthModal } from './ui/AuthModal';
 import { DebugHUD } from './ui/DebugHUD';
+import { FishAlmanacModal } from './ui/FishAlmanacModal';
 import { LeaderboardModal } from './ui/LeaderboardModal';
 import { MaritimeHUD } from './ui/MaritimeHUD';
 import { SettingsModal, type CloudSyncState } from './ui/SettingsModal';
 import { TradeModal } from './ui/TradeModal';
+import { TripSummaryModal } from './ui/TripSummaryModal';
 import { VhfChat } from './ui/VhfChat';
 
 const TOUCH_MODE_STORAGE_KEY = 'ngudan_lachquen_touch_v1';
@@ -207,6 +216,9 @@ const INITIAL_METRICS: EngineMetrics = {
     savedAtIso: null,
   },
   nearbyTradeBoat: null,
+  almanac: createDefaultAlmanac(),
+  dailyOrders: createDailyOrdersForDate(getLocalDateKey()),
+  npcBoatCount: 3,
 };
 
 export function App() {
@@ -285,6 +297,8 @@ export function App() {
 
   // Step 6C: VHF Channel 16 Community Text Chat & Redis Leaderboard
   const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
+  const [almanacOpen, setAlmanacOpen] = useState<boolean>(false);
+  const [tripSummary, setTripSummary] = useState<TripSummaryData | null>(null);
   const [chatOpen, setChatOpen] = useState<boolean>(false);
   const chatOpenRef = useRef<boolean>(false);
   chatOpenRef.current = chatOpen;
@@ -298,6 +312,8 @@ export function App() {
     authModalOpen ||
     settingsOpen ||
     leaderboardOpen ||
+    almanacOpen ||
+    Boolean(tripSummary) ||
     Boolean(activeTradeSession) ||
     metrics.port.isDocked;
 
@@ -466,6 +482,14 @@ export function App() {
         setChatOpen(false);
         return;
       }
+      if (tripSummary) {
+        setTripSummary(null);
+        return;
+      }
+      if (almanacOpen) {
+        setAlmanacOpen(false);
+        return;
+      }
       if (leaderboardOpen) {
         setLeaderboardOpen(false);
         return;
@@ -478,7 +502,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authModalOpen, chatOpen, leaderboardOpen]);
+  }, [almanacOpen, authModalOpen, chatOpen, leaderboardOpen, tripSummary]);
 
   const handleToggleSonar = useCallback(() => {
     setSonarVisible((prev) => {
@@ -547,6 +571,16 @@ export function App() {
             setCloudSyncState('synced');
           }
         })();
+      },
+      onNpcVhfMessage: (msg) => {
+        setChatMessages((prev) => [...prev.slice(-39), msg]);
+        if (!chatOpenRef.current) {
+          setChatUnreadCount((c) => Math.min(99, c + 1));
+        }
+        engineRef.current?.playVhfChatSquelch();
+      },
+      onTripSummary: (summary) => {
+        setTripSummary(summary);
       },
     });
     engineRef.current = engine;
@@ -948,10 +982,24 @@ export function App() {
       return;
     }
     void (async () => {
-      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const preSnap = eng.getCurrentSaveSnapshot();
+      const soldKg = preSnap.cargo.bySpeciesKg[speciesId] ?? 0;
+      const freshnessBefore = preSnap.cargo.freshnessPct;
+      await pushCloudSave(session.token, preSnap);
       const res = await economySellFish(session.token, speciesId);
       if (res.ok && res.data.save) {
         eng.applyInPlaceEconomySave(res.data.save, 'sell');
+        const soldMap: Record<FishSpeciesId, number> = {
+          ca_com: 0,
+          ca_nuc: 0,
+          ca_trich: 0,
+          ca_ngu: 0,
+        };
+        soldMap[speciesId] = Math.max(soldKg, res.data.soldKg);
+        const remCargo = res.data.save.cargo.bySpeciesKg;
+        const remainingKg = remCargo.ca_com + remCargo.ca_nuc + remCargo.ca_trich + remCargo.ca_ngu;
+        eng.recordOnlineSale(soldMap, res.data.deltaVnd, freshnessBefore, remainingKg, false);
+        void pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
         eng.notifySystemAlert('success', res.data.message);
         setCloudSyncState('synced');
       } else if (!res.ok) {
@@ -969,10 +1017,15 @@ export function App() {
       return;
     }
     void (async () => {
-      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const preSnap = eng.getCurrentSaveSnapshot();
+      const soldBefore = { ...preSnap.cargo.bySpeciesKg };
+      const freshnessBefore = preSnap.cargo.freshnessPct;
+      await pushCloudSave(session.token, preSnap);
       const res = await economySellFish(session.token);
       if (res.ok && res.data.save) {
         eng.applyInPlaceEconomySave(res.data.save, 'sell');
+        eng.recordOnlineSale(soldBefore, res.data.deltaVnd, freshnessBefore, 0, true);
+        void pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
         eng.notifySystemAlert('success', res.data.message);
         setCloudSyncState('synced');
       } else if (!res.ok) {
@@ -996,6 +1049,7 @@ export function App() {
         amount === 'full' ? { type: 'fuel', fillAll: true } : { type: 'fuel', amount },
       );
       if (res.ok && res.data.save) {
+        eng.recordOnlineSupplyCost(Math.abs(res.data.deltaVnd));
         eng.applyInPlaceEconomySave(res.data.save, 'fuel');
         eng.notifySystemAlert('info', res.data.message);
         setCloudSyncState('synced');
@@ -1020,6 +1074,7 @@ export function App() {
         amount === 'full' ? { type: 'ice', fillAll: true } : { type: 'ice', amount },
       );
       if (res.ok && res.data.save) {
+        eng.recordOnlineSupplyCost(Math.abs(res.data.deltaVnd));
         eng.applyInPlaceEconomySave(res.data.save, 'ice');
         eng.notifySystemAlert('info', res.data.message);
         setCloudSyncState('synced');
@@ -1041,12 +1096,55 @@ export function App() {
       await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
       const res = await economyRefill(session.token, { type: 'hull', fillAll: true });
       if (res.ok && res.data.save) {
+        eng.recordOnlineSupplyCost(Math.abs(res.data.deltaVnd));
         eng.applyInPlaceEconomySave(res.data.save, 'repair');
         eng.notifySystemAlert('success', res.data.message);
         setCloudSyncState('synced');
       } else if (!res.ok) {
         eng.notifySystemAlert('warning', res.error);
       }
+    })();
+  }, []);
+
+  const handleClaimDailyOrder = useCallback((orderId: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.claimDailyOrderOffline(orderId);
+      return;
+    }
+    void (async () => {
+      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const res = await economyClaimDailyOrder(session.token, orderId);
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'upgrade');
+        eng.notifySystemAlert('success', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
+  const handleRefuelAndSailFromSummary = useCallback(() => {
+    setTripSummary(null);
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.quickRefuelAndUndockOffline();
+      return;
+    }
+    void (async () => {
+      await pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
+      const res = await economyRefill(session.token, { type: 'fuel', fillAll: true });
+      if (res.ok && res.data.save) {
+        eng.recordOnlineSupplyCost(Math.abs(res.data.deltaVnd));
+        eng.applyInPlaceEconomySave(res.data.save, 'fuel');
+        setCloudSyncState('synced');
+      }
+      eng.toggleDock();
     })();
   }, []);
 
@@ -1441,6 +1539,15 @@ export function App() {
           )}
         </button>
 
+        <button
+          type="button"
+          onClick={() => setAlmanacOpen(true)}
+          title="Sổ Tay Các Loài Cá"
+          className="pointer-events-auto cursor-pointer rounded-xl border border-teal-400/35 bg-slate-950/72 px-2 py-1 text-xs font-semibold text-teal-200 shadow-lg backdrop-blur-md transition hover:border-teal-300/70 hover:bg-teal-950/60 sm:px-2.5 sm:py-1.5"
+        >
+          📖{!isCompactScreen && ' Sổ cá'}
+        </button>
+
         {showFpsCounter && (
           <div className="rounded-xl border border-white/15 bg-slate-950/70 px-1.5 py-1 font-mono text-[11px] shadow-lg backdrop-blur-md sm:px-2.5 sm:py-1.5 sm:text-xs">
             <span className={`font-bold tabular-nums ${fpsColor}`}>{metrics.fps}</span>
@@ -1494,6 +1601,8 @@ export function App() {
         weather={metrics.weather}
         upgrades={metrics.upgrades}
         stats={metrics.stats}
+        dailyOrders={metrics.dailyOrders}
+        npcBoatCount={metrics.npcBoatCount}
         saveStatus={metrics.saveStatus}
         cloudSynced={Boolean(authSession) && cloudSyncState !== 'error'}
         multiplayer={multiplayer}
@@ -1523,6 +1632,8 @@ export function App() {
         onBuyIce={handleBuyIce}
         onRepairHull={handleRepairHull}
         onPurchaseUpgrade={handlePurchaseUpgrade}
+        onClaimDailyOrder={handleClaimDailyOrder}
+        onOpenAlmanac={() => setAlmanacOpen(true)}
         onSaveNow={handleSaveNow}
         onResetProgress={handleResetProgress}
         onRequestSeaRefuel={handleRequestSeaRefuel}
@@ -1566,6 +1677,25 @@ export function App() {
           authToken={authSession?.token ?? null}
           myPlayerId={authSession?.player.id ?? null}
           onClose={() => setLeaderboardOpen(false)}
+        />
+      )}
+
+      {almanacOpen && (
+        <FishAlmanacModal
+          almanac={metrics.almanac}
+          onClose={() => setAlmanacOpen(false)}
+        />
+      )}
+
+      {tripSummary && (
+        <TripSummaryModal
+          summary={tripSummary}
+          onRefuelAndSail={handleRefuelAndSailFromSummary}
+          onCloseAndLeaderboard={() => {
+            setTripSummary(null);
+            setLeaderboardOpen(true);
+          }}
+          onCloseOnly={() => setTripSummary(null)}
         />
       )}
 

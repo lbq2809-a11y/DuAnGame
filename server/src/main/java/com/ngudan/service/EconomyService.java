@@ -410,9 +410,98 @@ public class EconomyService {
         double incCaught = Math.max(dbCaught, Math.min(dbCaught + maxFishKg * 2.0, incStats.path("totalFishCaughtKg").asDouble(dbCaught)));
         incStats.put("totalFishCaughtKg", Math.round(incCaught));
 
+        // 5. Preserve authoritative claimed flags on Daily Orders so claimed rewards can never be replayed
+        preserveClaimedDailyOrders(dbRoot, incomingRoot);
+
         incomingRoot.put("savedAt", now.toString());
         persistSaveAndLeaderboard(entity, incomingRoot, now);
         return incomingRoot;
+    }
+
+    /** Authoritative Daily Order reward claim (prevents double-claiming and verifies reward cap). */
+    @Transactional
+    public EconomyActionResult claimDailyOrder(Long playerId, String orderId) {
+        if (orderId == null || orderId.isBlank()) {
+            return new EconomyActionResult(false, "Thiếu mã đơn hàng hằng ngày.", 0, 0, null);
+        }
+        PlayerEntity player = PlayerEntity.findById(playerId);
+        if (player == null) {
+            return new EconomyActionResult(false, "Không tìm thấy tài khoản thuyền trưởng.", 0, 0, null);
+        }
+        PlayerSaveEntity entity = ensureSave(player);
+        ObjectNode root = parseOrCreateRoot(entity);
+
+        JsonNode ordersArr = root.path("dailyOrders").path("orders");
+        if (!ordersArr.isArray()) {
+            return new EconomyActionResult(false, "Chưa có dữ liệu đơn hàng hằng ngày trên máy chủ.", 0, 0, root);
+        }
+
+        ObjectNode matched = null;
+        for (JsonNode node : ordersArr) {
+            if (node.isObject() && orderId.equals(node.path("id").asText(""))) {
+                matched = (ObjectNode) node;
+                break;
+            }
+        }
+        if (matched == null) {
+            return new EconomyActionResult(false, "Không tìm thấy đơn hàng hằng ngày này.", 0, 0, root);
+        }
+        if (matched.path("claimed").asBoolean(false)) {
+            return new EconomyActionResult(false, "Đơn hàng này đã được nhận thưởng rồi.", 0, 0, root);
+        }
+        int target = Math.max(1, matched.path("target").asInt(1));
+        int progress = Math.max(0, matched.path("progress").asInt(0));
+        boolean completed = matched.path("completed").asBoolean(false) || progress >= target;
+        if (!completed) {
+            return new EconomyActionResult(false, "Đơn hàng chưa hoàn thành đủ chỉ tiêu.", 0, 0, root);
+        }
+
+        long rewardVnd = Math.min(2_000_000L, Math.max(0L, matched.path("rewardVnd").asLong(0L)));
+        if (rewardVnd <= 0L) {
+            return new EconomyActionResult(false, "Mức thưởng đơn hàng không hợp lệ.", 0, 0, root);
+        }
+
+        matched.put("completed", true);
+        matched.put("claimed", true);
+
+        long nextMoney = Math.max(0L, root.path("money").asLong(0L) + rewardVnd);
+        ObjectNode statsNode = ensureObject(root, "stats");
+        long nextEarned = Math.max(0L, statsNode.path("totalMoneyEarnedVnd").asLong(0L) + rewardVnd);
+        statsNode.put("totalMoneyEarnedVnd", nextEarned);
+
+        Instant now = Instant.now();
+        root.put("money", nextMoney);
+        root.put("savedAt", now.toString());
+        persistSaveAndLeaderboard(entity, root, now);
+
+        String title = matched.path("title").asText("Đơn hàng hằng ngày");
+        String msg = "🎁 Đã nhận thưởng \"" + title + "\": +" + formatVnd(rewardVnd) + "!";
+        return new EconomyActionResult(true, msg, rewardVnd, 0, root);
+    }
+
+    private void preserveClaimedDailyOrders(ObjectNode dbRoot, ObjectNode incomingRoot) {
+        JsonNode dbDaily = dbRoot.path("dailyOrders");
+        JsonNode incDaily = incomingRoot.path("dailyOrders");
+        if (!dbDaily.isObject() || !incDaily.isObject()) return;
+        String dbDate = dbDaily.path("dateKey").asText("");
+        String incDate = incDaily.path("dateKey").asText("");
+        if (dbDate.isBlank() || !dbDate.equals(incDate)) return;
+
+        JsonNode dbOrders = dbDaily.path("orders");
+        JsonNode incOrders = incDaily.path("orders");
+        if (!dbOrders.isArray() || !incOrders.isArray()) return;
+
+        for (JsonNode dbItem : dbOrders) {
+            if (!dbItem.isObject() || !dbItem.path("claimed").asBoolean(false)) continue;
+            String id = dbItem.path("id").asText("");
+            if (id.isBlank()) continue;
+            for (JsonNode incItem : incOrders) {
+                if (incItem.isObject() && id.equals(incItem.path("id").asText(""))) {
+                    ((ObjectNode) incItem).put("claimed", true);
+                    ((ObjectNode) incItem).put("completed", true);
+                }
+            }
+        }
     }
 
     /** Legitimate Cloud Reset ("Chơi lại từ đầu") back to Level-1 starter (3,000,000 VND). */

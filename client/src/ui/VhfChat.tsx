@@ -88,11 +88,10 @@ export function VhfChat({
     setCooldownUntil(now + 1500);
   };
 
-  // Show fading 2-3 line preview only on Desktop (on mobile keep sea view completely uncluttered!)
-  const recentCollapsed =
-    isOnline && !isCompactScreen
-      ? messages.filter((m) => nowMs - m.timestamp < RECENT_FADE_MS).slice(-3)
-      : [];
+  // Show fading 2-3 line preview on Desktop (for both Online & live Offline NPC fisherman radio!)
+  const recentCollapsed = !isCompactScreen
+    ? messages.filter((m) => nowMs - m.timestamp < RECENT_FADE_MS).slice(-3)
+    : [];
 
   const isSonarCompact = isCompactScreen || touchControlsActive;
   const collapsedTop = !sonarVisible
@@ -133,7 +132,7 @@ export function VhfChat({
             {!isCompactScreen && !touchControlsActive && (
               <span className="font-mono text-[10px] text-slate-400">[T]</span>
             )}
-            {isOnline && unreadCount > 0 && (
+            {unreadCount > 0 && (
               <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 font-mono text-[9px] font-black text-slate-950">
                 {unreadCount > 9 ? '9+' : unreadCount}
               </span>
@@ -224,78 +223,83 @@ export function VhfChat({
               </button>
             </div>
 
-            {!isOnline ? (
-              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto p-4 text-center">
-                <div className="rounded-xl border border-amber-400/35 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-200">
-                  Đăng nhập Online để dùng Chat VHF
+            {/* Scrollable Messages (shows live NPC radio chatter in Offline mode as well!) */}
+            <div
+              ref={listRef}
+              className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2.5 text-[11px]"
+            >
+              {messages.length === 0 ? (
+                <div className="py-8 text-center text-[11px] text-slate-500">
+                  {isOnline
+                    ? 'Kênh VHF 16 đang yên tĩnh. Hãy gửi lời chào các thuyền trưởng khác!'
+                    : 'Đang lắng nghe liên lạc bộ đàm từ các tàu ngư dân NPC ngoài khơi...'}
                 </div>
+              ) : (
+                messages.map((m) => {
+                  const isMine = myPlayerId !== null && m.playerId === myPlayerId && !m.system;
+                  const isNpc = m.playerId < 0;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-lg px-2 py-1 leading-snug ${
+                        m.system
+                          ? 'border border-amber-400/20 bg-amber-950/30 text-amber-200'
+                          : isMine
+                            ? 'border border-sky-400/25 bg-sky-950/40 text-slate-100'
+                            : isNpc
+                              ? 'border border-amber-400/25 bg-amber-950/20 text-slate-100'
+                              : 'border border-white/5 bg-slate-900/60 text-slate-200'
+                      }`}
+                    >
+                      {m.system ? (
+                        <div className="flex items-start justify-between gap-1.5">
+                          <span>{m.text}</span>
+                          <span className="shrink-0 font-mono text-[9px] text-amber-400/70">
+                            {formatMsgTime(m.timestamp)}
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between gap-1 text-[10px]">
+                            <span className="truncate">
+                              <span
+                                className={`font-mono font-bold ${
+                                  isNpc ? 'text-amber-300' : 'text-sky-300'
+                                }`}
+                              >
+                                [{m.boatCode}]
+                              </span>{' '}
+                              <span className="font-semibold text-slate-200">{m.displayName}</span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[9px] text-slate-500">
+                              {formatMsgTime(m.timestamp)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 break-words text-slate-100">{m.text}</div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {!isOnline ? (
+              <div className="flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-slate-900/80 px-2.5 py-2 text-[10px]">
+                <span className="text-amber-200/90">Đăng nhập Online để nhắn tin VHF</span>
                 <button
                   type="button"
                   onClick={() => {
                     onToggleOpen(false);
                     onOpenAuth();
                   }}
-                  className="cursor-pointer rounded-xl border border-sky-300/60 bg-sky-500/85 px-4 py-1.5 text-xs font-bold text-slate-950 shadow transition hover:bg-sky-400"
+                  className="shrink-0 cursor-pointer rounded-lg border border-sky-300/60 bg-sky-500/85 px-2.5 py-1 text-[10px] font-bold text-slate-950 hover:bg-sky-400"
                 >
-                  ☁️ Đăng nhập / Kết nối Online
+                  ☁️ Online
                 </button>
               </div>
             ) : (
               <>
-                {/* Scrollable Messages */}
-                <div
-                  ref={listRef}
-                  className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2.5 text-[11px]"
-                >
-                  {messages.length === 0 ? (
-                    <div className="py-8 text-center text-[11px] text-slate-500">
-                      Kênh VHF 16 đang yên tĩnh. Hãy gửi lời chào các thuyền trưởng khác!
-                    </div>
-                  ) : (
-                    messages.map((m) => {
-                      const isMine = myPlayerId !== null && m.playerId === myPlayerId && !m.system;
-                      return (
-                        <div
-                          key={m.id}
-                          className={`rounded-lg px-2 py-1 leading-snug ${
-                            m.system
-                              ? 'border border-amber-400/20 bg-amber-950/30 text-amber-200'
-                              : isMine
-                                ? 'border border-sky-400/25 bg-sky-950/40 text-slate-100'
-                                : 'border border-white/5 bg-slate-900/60 text-slate-200'
-                          }`}
-                        >
-                          {m.system ? (
-                            <div className="flex items-start justify-between gap-1.5">
-                              <span>{m.text}</span>
-                              <span className="shrink-0 font-mono text-[9px] text-amber-400/70">
-                                {formatMsgTime(m.timestamp)}
-                              </span>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="flex items-center justify-between gap-1 text-[10px]">
-                                <span className="truncate">
-                                  <span className="font-mono font-bold text-sky-300">
-                                    [{m.boatCode}]
-                                  </span>{' '}
-                                  <span className="font-semibold text-slate-200">
-                                    {m.displayName}
-                                  </span>
-                                </span>
-                                <span className="shrink-0 font-mono text-[9px] text-slate-500">
-                                  {formatMsgTime(m.timestamp)}
-                                </span>
-                              </div>
-                              <div className="mt-0.5 break-words text-slate-100">{m.text}</div>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
                 {/* Sticky Input Form */}
                 <form
                   onSubmit={handleSubmit}

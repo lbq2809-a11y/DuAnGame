@@ -169,6 +169,26 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
         ctx.beginPath();
         ctx.arc(px, py, Math.max(2.2, blobR * 0.38), 0, Math.PI * 2);
         ctx.fill();
+
+        // Starter easy-school pulsing guidance ring for quick first haul
+        if (sc.isStarterTarget) {
+          const pingT = (elapsedSec * 0.85) % 1.0;
+          const pingR = blobR + 3 + pingT * 13;
+          ctx.save();
+          ctx.strokeStyle = `rgba(250, 204, 21, ${(1 - pingT) * 0.9})`;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(px, py, pingR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(74, 222, 128, ${0.7 + 0.3 * Math.sin(elapsedSec * 6.5)})`;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 2]);
+          ctx.beginPath();
+          ctx.arc(px, py, blobR + 4.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
       // 5b. Live Purse-Seine Net polyline & blinking head buoy (Step 3C)
@@ -266,20 +286,21 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
         ctx.fill();
       }
 
-      // 6b. Online Multiplayer Remote Boats (bright cyan directional triangles rotated to heading)
+      // 6b. Online Multiplayer Remote Boats (cyan) & Autonomous NPC Boats (warm gold/amber)
       for (let i = 0; i < data.remoteBoats.length; i++) {
         const rb = data.remoteBoats[i];
         const rx = HALF + rb.relRight * scale;
         const ry = HALF - rb.relForward * scale;
+        const isNpc = Boolean(rb.isNpc);
 
         ctx.save();
         ctx.translate(rx, ry);
 
-        // Subtle warm glow halo around remote vessel if its fishing lamps are ON
+        // Subtle warm glow halo around vessel if its fishing lamps are ON
         if (rb.lightOn) {
           const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 10);
-          glow.addColorStop(0, 'rgba(56, 189, 248, 0.55)');
-          glow.addColorStop(0.6, 'rgba(250, 204, 21, 0.25)');
+          glow.addColorStop(0, isNpc ? 'rgba(251, 191, 36, 0.55)' : 'rgba(56, 189, 248, 0.55)');
+          glow.addColorStop(0.6, 'rgba(250, 204, 21, 0.22)');
           glow.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
           ctx.fillStyle = glow;
           ctx.beginPath();
@@ -289,14 +310,14 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
 
         // Heading-Up rotation: Three.js +yaw is CCW, Canvas +rot is CW -> rotate by -relYaw
         ctx.rotate(-rb.relYaw);
-        ctx.fillStyle = '#38bdf8';
-        ctx.strokeStyle = '#f0f9ff';
+        ctx.fillStyle = isNpc ? '#fbbf24' : '#38bdf8';
+        ctx.strokeStyle = isNpc ? '#fef3c7' : '#f0f9ff';
         ctx.lineWidth = 1.25;
         ctx.beginPath();
-        ctx.moveTo(0, -6.2);
-        ctx.lineTo(4.2, 4.4);
-        ctx.lineTo(0, 2.2);
-        ctx.lineTo(-4.2, 4.4);
+        ctx.moveTo(0, isNpc ? -5.6 : -6.2);
+        ctx.lineTo(isNpc ? 3.8 : 4.2, isNpc ? 4.0 : 4.4);
+        ctx.lineTo(0, isNpc ? 2.0 : 2.2);
+        ctx.lineTo(isNpc ? -3.8 : -4.2, isNpc ? 4.0 : 4.4);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();

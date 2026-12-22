@@ -96,8 +96,10 @@ export class EconomyResourceSystem {
   // One-shot alert state guards so alerts don't spam every frame
   private lowFuelWarned = false;
   private fuelEmptyWarned = false;
+  private lowIceWarned = false;
   private iceEmptyWarned = false;
   private lowHullWarned = false;
+  private lastSupplySpendCostVnd = 0;
 
   private alertSeq = 0;
   private lastAlert: GameAlertEvent | null = null;
@@ -240,11 +242,11 @@ export class EconomyResourceSystem {
             'Hết dầu Diesel! Động cơ & đèn đánh cá đã tắt — Bấm gọi tàu cứu hộ về cảng.',
           );
         }
-      } else if (fuelRatio < 0.15 && !this.lowFuelWarned) {
+      } else if (fuelRatio < 0.25 && !this.lowFuelWarned) {
         this.lowFuelWarned = true;
         this.emitAlert(
           'warning',
-          'Dầu Diesel sắp cạn (< 15%) — Hãy quay về Cảng cá Lạch Quèn để tiếp dầu!',
+          'Cẩn thận: Dầu sắp cạn (< 25%), nên quay về Cảng Lạch Quèn tiếp dầu!',
         );
       }
     }
@@ -260,6 +262,15 @@ export class EconomyResourceSystem {
           input.holdCapacityKg > 0 ? input.holdUsedKg / input.holdCapacityKg : 0;
         const meltRate = (0.15 + holdFillRatio * 0.35) * this.iceMeltMult;
         this.iceKg = Math.max(0, this.iceKg - meltRate * dt);
+      }
+
+      const iceRatio = this.maxIceKg > 0 ? this.iceKg / this.maxIceKg : 0;
+      if (input.holdUsedKg > 0 && this.iceKg > 0 && iceRatio < 0.25 && !this.lowIceWarned) {
+        this.lowIceWarned = true;
+        this.emitAlert(
+          'warning',
+          'Cẩn thận: Đá lạnh sắp hết (< 25%), nên quay về cảng sớm kẻo cá giảm độ tươi!',
+        );
       }
 
       if (input.holdUsedKg > 0) {
@@ -447,6 +458,7 @@ export class EconomyResourceSystem {
   }
 
   public buyFuel(amountLiters: number | 'full'): boolean {
+    this.lastSupplySpendCostVnd = 0;
     const missing = Math.max(0, this.maxFuelLiters - this.fuelLiters);
     if (missing < 0.05) return false;
     const targetLiters = amountLiters === 'full' ? missing : Math.min(missing, amountLiters);
@@ -454,8 +466,9 @@ export class EconomyResourceSystem {
     if (cost <= 0 || this.moneyVnd < cost) return false;
 
     this.moneyVnd -= cost;
+    this.lastSupplySpendCostVnd = cost;
     this.fuelLiters = Math.min(this.maxFuelLiters, this.fuelLiters + targetLiters);
-    if (this.fuelLiters / this.maxFuelLiters >= 0.2) {
+    if (this.fuelLiters / this.maxFuelLiters >= 0.28) {
       this.lowFuelWarned = false;
     }
     this.fuelEmptyWarned = false;
@@ -467,6 +480,7 @@ export class EconomyResourceSystem {
   }
 
   public buyIce(amountKg: number | 'full'): boolean {
+    this.lastSupplySpendCostVnd = 0;
     const missing = Math.max(0, this.maxIceKg - this.iceKg);
     if (missing < 0.05) return false;
     const targetKg = amountKg === 'full' ? missing : Math.min(missing, amountKg);
@@ -474,7 +488,11 @@ export class EconomyResourceSystem {
     if (cost <= 0 || this.moneyVnd < cost) return false;
 
     this.moneyVnd -= cost;
+    this.lastSupplySpendCostVnd = cost;
     this.iceKg = Math.min(this.maxIceKg, this.iceKg + targetKg);
+    if (this.iceKg / this.maxIceKg >= 0.28) {
+      this.lowIceWarned = false;
+    }
     if (this.iceKg > 10) {
       this.iceEmptyWarned = false;
     }
@@ -486,16 +504,30 @@ export class EconomyResourceSystem {
   }
 
   public repairHullFull(): boolean {
+    this.lastSupplySpendCostVnd = 0;
     const missingPct = Math.max(0, 100 - this.hullPct);
     if (missingPct < 0.5) return false;
     const cost = Math.round(missingPct * REPAIR_PRICE_PER_PCT);
     if (cost <= 0 || this.moneyVnd < cost) return false;
 
     this.moneyVnd -= cost;
+    this.lastSupplySpendCostVnd = cost;
     this.hullPct = 100;
     this.lowHullWarned = false;
     this.emitAlert('success', `Đã sửa chữa thân tàu về 100% (-${formatVndShort(cost)}).`);
     return true;
+  }
+
+  public getLastSupplySpendCostVnd(): number {
+    return this.lastSupplySpendCostVnd;
+  }
+
+  /** Credits a Daily Order reward in Offline mode with celebratory toast. */
+  public creditBonusReward(amountVnd: number, label: string): void {
+    const clean = Math.max(0, Math.round(amountVnd));
+    if (clean <= 0) return;
+    this.moneyVnd += clean;
+    this.emitAlert('success', `🎁 Đã nhận thưởng "${label}": +${formatVndShort(clean)}!`);
   }
 
   /** Applies tank capacities & efficiency multipliers from UpgradeSystem. */
@@ -548,8 +580,9 @@ export class EconomyResourceSystem {
       };
     }
     this.prevTimeOfDayHours = data.timeOfDay;
-    this.lowFuelWarned = this.fuelLiters / this.maxFuelLiters < 0.15;
+    this.lowFuelWarned = this.fuelLiters / this.maxFuelLiters < 0.25;
     this.fuelEmptyWarned = this.fuelLiters <= 0;
+    this.lowIceWarned = this.iceKg / this.maxIceKg < 0.25;
     this.iceEmptyWarned = this.iceKg <= 0;
     this.lowHullWarned = this.hullPct < HULL_SLOWDOWN_THRESHOLD_PCT;
   }
@@ -571,6 +604,7 @@ export class EconomyResourceSystem {
     this.marketQuotes = this.generateMarketQuotes(false);
     this.lowFuelWarned = false;
     this.fuelEmptyWarned = false;
+    this.lowIceWarned = false;
     this.iceEmptyWarned = false;
     this.lowHullWarned = false;
     this.emitAlert('info', 'Đã khởi tạo lại hành trình đánh bắt mới từ đầu!');

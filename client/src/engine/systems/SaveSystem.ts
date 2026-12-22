@@ -1,4 +1,7 @@
 import type {
+  DailyOrderItem,
+  DailyOrdersState,
+  FishAlmanacData,
   FishSpeciesId,
   PlayerCareerStats,
   SpeciesMarketQuote,
@@ -41,6 +44,8 @@ export interface PlayerSaveData {
     weather?: WeatherStateId;
   };
   stats: PlayerCareerStats;
+  almanac?: FishAlmanacData;
+  dailyOrders?: DailyOrdersState;
 }
 
 const SPECIES_KEYS: readonly FishSpeciesId[] = ['ca_com', 'ca_nuc', 'ca_trich', 'ca_ngu'];
@@ -197,6 +202,73 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
       totalHauls: Math.max(0, Math.round(isFiniteNumber(rawStats.totalHauls) ? rawStats.totalHauls : 0)),
     };
 
+    // Optional Fish Almanac (Record<FishSpeciesId, FishAlmanacEntry>)
+    let almanac: FishAlmanacData | undefined;
+    if (obj.almanac && typeof obj.almanac === 'object') {
+      const rawMap = obj.almanac as Record<string, unknown>;
+      const entries = {} as FishAlmanacData;
+      for (const sp of SPECIES_KEYS) {
+        const e = rawMap[sp] as Record<string, unknown> | undefined;
+        entries[sp] = {
+          speciesId: sp,
+          discovered: Boolean(e?.discovered),
+          totalCaughtKg: Math.max(0, Math.round(isFiniteNumber(e?.totalCaughtKg) ? e.totalCaughtKg : 0)),
+          bestHaulKg: Math.max(0, Math.round(isFiniteNumber(e?.bestHaulKg) ? e.bestHaulKg : 0)),
+          recordSpecimenKg: Math.max(
+            0,
+            Number((isFiniteNumber(e?.recordSpecimenKg) ? e.recordSpecimenKg : 0).toFixed(2)),
+          ),
+        };
+      }
+      almanac = entries;
+    }
+
+    // Optional Daily Orders
+    let dailyOrders: DailyOrdersState | undefined;
+    if (obj.dailyOrders && typeof obj.dailyOrders === 'object') {
+      const rawDo = obj.dailyOrders as Record<string, unknown>;
+      if (typeof rawDo.dateKey === 'string' && Array.isArray(rawDo.orders)) {
+        const cleanOrders: DailyOrderItem[] = [];
+        for (const item of rawDo.orders.slice(0, 4)) {
+          if (!item || typeof item !== 'object') continue;
+          const o = item as Record<string, unknown>;
+          const kind =
+            o.kind === 'deliver_species' ||
+            o.kind === 'fresh_delivery' ||
+            o.kind === 'total_sell_kg'
+              ? o.kind
+              : null;
+          if (!kind || typeof o.id !== 'string' || typeof o.title !== 'string') continue;
+          const target = Math.max(1, Math.round(isFiniteNumber(o.target) ? o.target : 1));
+          const progress = Math.min(target, Math.max(0, Math.round(isFiniteNumber(o.progress) ? o.progress : 0)));
+          const rewardVnd = Math.min(2_000_000, Math.max(0, Math.round(isFiniteNumber(o.rewardVnd) ? o.rewardVnd : 0)));
+          const speciesId =
+            o.speciesId === 'ca_com' ||
+            o.speciesId === 'ca_nuc' ||
+            o.speciesId === 'ca_trich' ||
+            o.speciesId === 'ca_ngu'
+              ? o.speciesId
+              : undefined;
+          cleanOrders.push({
+            id: o.id,
+            kind,
+            title: o.title,
+            description: typeof o.description === 'string' ? o.description : '',
+            speciesId,
+            minFreshnessPct: isFiniteNumber(o.minFreshnessPct) ? o.minFreshnessPct : undefined,
+            target,
+            progress,
+            rewardVnd,
+            completed: Boolean(o.completed) || progress >= target,
+            claimed: Boolean(o.claimed),
+          });
+        }
+        if (cleanOrders.length > 0) {
+          dailyOrders = { dateKey: rawDo.dateKey, orders: cleanOrders };
+        }
+      }
+    }
+
     return {
       schemaVersion: 1,
       savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
@@ -209,6 +281,8 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
       market: marketValid ? market : (undefined as unknown as Record<FishSpeciesId, SpeciesMarketQuote>),
       world: { timeOfDay, boatX, boatZ, boatYaw, weather },
       stats,
+      almanac,
+      dailyOrders,
     };
   } catch {
     return null;

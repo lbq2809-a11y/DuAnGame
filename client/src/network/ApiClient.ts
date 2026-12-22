@@ -491,6 +491,13 @@ export async function economySettleRescue(
   return postEconomyAction('/api/economy/rescue', token, { mode, wasHullFailure });
 }
 
+export async function economyClaimDailyOrder(
+  token: string,
+  orderId: string,
+): Promise<ApiResult<EconomyActionResponse>> {
+  return postEconomyAction('/api/economy/claim-order', token, { orderId });
+}
+
 export async function resetCloudSave(
   token: string,
 ): Promise<ApiResult<{ save: PlayerSaveData | null }>> {

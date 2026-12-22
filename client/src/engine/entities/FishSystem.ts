@@ -107,6 +107,8 @@ export interface FishSchool {
   wanderAngle: number;
   wanderChangeTimer: number;
   orbitDir: 1 | -1;
+  /** Highlighted near-channel starter school for quick first-2-minutes catch */
+  isStarterTarget?: boolean;
 }
 
 export interface FishSystemUpdateInput {
@@ -368,7 +370,7 @@ export class FishSystem {
       this.slotSeeds[i] = rand();
     }
 
-    // Spawn 9 initial schools around starting sea area (guarantee 2 nearby within 65–135m for instant testing)
+    // Spawn 9 initial schools around starting sea area (guarantee 1 easy starter school near channel exit)
     for (let i = 0; i < SCHOOL_COUNT; i++) {
       const nearBias = i < 2;
       const dist = nearBias ? 68 + i * 38 : 140 + Math.random() * 290;
@@ -379,6 +381,7 @@ export class FishSystem {
       const z = Math.sin(angle) * dist;
       this.schools.push(this.createSchoolAt(x, z));
     }
+    this.ensureStarterSchoolNearChannel();
 
     // --- Draw Call 1: InstancedMesh Fish ---
     this.fishGeo = createSleekFishGeometry();
@@ -477,6 +480,122 @@ export class FishSystem {
       wanderAngle,
       wanderChangeTimer: 4 + Math.random() * 6,
       orbitDir: Math.random() < 0.5 ? 1 : -1,
+      isStarterTarget: false,
+    };
+  }
+
+  /**
+   * Guarantees at least 1 abundant, shallow easy-to-catch school (Cá cơm / Cá nục) sits right
+   * outside Lạch Quèn channel (155m–240m from Port Docking Zone) with a gentle Sonar pulse so
+   * new players or empty-hold departures always land their first catch within 2 minutes.
+   */
+  public ensureStarterSchoolNearChannel(): void {
+    let existingIdx = -1;
+    let bestPortDist = Infinity;
+
+    for (let i = 0; i < this.schools.length; i++) {
+      const sc = this.schools[i];
+      sc.isStarterTarget = false;
+      const isEasySpecies = sc.species.id === 'ca_com' || sc.species.id === 'ca_nuc';
+      if (!isEasySpecies || sc.count < 95) continue;
+      const distFromPort = Math.hypot(
+        sc.x - PORT_DOCKING_ZONE.centerX,
+        sc.z - PORT_DOCKING_ZONE.centerZ,
+      );
+      if (distFromPort >= 150 && distFromPort <= 250 && !isInsidePortExclusion(sc.x, sc.z)) {
+        if (distFromPort < bestPortDist) {
+          bestPortDist = distFromPort;
+          existingIdx = i;
+        }
+      }
+    }
+
+    if (existingIdx >= 0) {
+      const target = this.schools[existingIdx];
+      target.isStarterTarget = true;
+      target.depth = Math.max(target.depth, -1.7);
+      target.targetDepth = -1.5;
+      target.attractionLevel = Math.max(target.attractionLevel, 0.28);
+      return;
+    }
+
+    // Replace the farthest school from channel exit with a rich shallow starter school
+    let replaceIdx = 0;
+    let maxDist = -1;
+    for (let i = 0; i < this.schools.length; i++) {
+      const d = Math.hypot(
+        this.schools[i].x - PORT_DOCKING_ZONE.centerX,
+        this.schools[i].z - PORT_DOCKING_ZONE.centerZ,
+      );
+      if (d > maxDist) {
+        maxDist = d;
+        replaceIdx = i;
+      }
+    }
+
+    const chosenId: FishSpeciesId = Math.random() < 0.55 ? 'ca_com' : 'ca_nuc';
+    const species = FISH_SPECIES[chosenId];
+    const x = (Math.random() - 0.5) * 72; // [-36..+36] right along channel fairway
+    const z = -(55 + Math.random() * 58); // [-55..-113] -> ~173m..232m north of Port Docking Zone
+    const safePos = clampSpawnOutsidePort(x, z);
+    const wanderAngle = Math.random() * Math.PI * 2;
+
+    this.schools[replaceIdx] = {
+      id: `school_${++this.schoolSeq}`,
+      species,
+      x: safePos.x,
+      z: safePos.z,
+      vx: Math.cos(wanderAngle) * species.cruiseSpeed * 0.65,
+      vz: Math.sin(wanderAngle) * species.cruiseSpeed * 0.65,
+      depth: -1.65,
+      targetDepth: -1.5,
+      radius: species.baseRadius * 0.92,
+      count: Math.round(species.maxCount * 0.88),
+      attractionLevel: 0.3,
+      spookTimer: 0,
+      wanderAngle,
+      wanderChangeTimer: 7,
+      orbitDir: Math.random() < 0.5 ? 1 : -1,
+      isStarterTarget: true,
+    };
+  }
+
+  /** Clears the pulsing starter beacon once the captain already has fish in the hold. */
+  public clearStarterTargetHighlight(): void {
+    for (let i = 0; i < this.schools.length; i++) {
+      this.schools[i].isStarterTarget = false;
+    }
+  }
+
+  /** Picks a real live fish school to report over NPC VHF radio chatter. */
+  public getRandomActiveSchoolReport(): {
+    speciesName: string;
+    bearingLabel: string;
+    distanceFromPort: number;
+    x: number;
+    z: number;
+  } | null {
+    if (this.schools.length === 0) return null;
+    const candidates = this.schools.filter((s) => s.count >= 60);
+    const list = candidates.length > 0 ? candidates : this.schools;
+    const sc = list[Math.floor(Math.random() * list.length)];
+    const dx = sc.x - PORT_DOCKING_ZONE.centerX;
+    const dz = sc.z - PORT_DOCKING_ZONE.centerZ;
+    const dist = Math.round(Math.hypot(dx, dz));
+
+    // -Z is North, +X is East
+    let bearingLabel = 'Bắc cửa lạch';
+    if (dx > 65 && dz < -50) bearingLabel = 'Đông Bắc ngoài khơi';
+    else if (dx < -65 && dz < -50) bearingLabel = 'Tây Bắc ngoài khơi';
+    else if (dx > 75) bearingLabel = 'hướng Đông cửa lạch';
+    else if (dx < -75) bearingLabel = 'hướng Tây cửa lạch';
+
+    return {
+      speciesName: sc.species.name,
+      bearingLabel,
+      distanceFromPort: dist,
+      x: sc.x,
+      z: sc.z,
     };
   }
 
@@ -1096,6 +1215,7 @@ export class FishSystem {
         attractionLevel: sc.attractionLevel,
         densityScore,
         spooked: sc.spookTimer > 0,
+        isStarterTarget: Boolean(sc.isStarterTarget),
       });
     }
 

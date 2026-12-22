@@ -407,17 +407,22 @@ export class WeatherSystem {
     this.transitionElapsed = 0;
   }
 
-  private pickNextNaturalWeather(): WeatherStateId {
-    // Weighted toward CALM & BREEZY, with periodic RAIN and STORM challenges
+  private pickNextNaturalWeather(tensionFactor = 0): WeatherStateId {
+    // Weighted toward CALM & BREEZY near shore; far offshore or heavy fish hold nudges wind/rain tension up
+    const t = THREE.MathUtils.clamp(tensionFactor, 0, 1);
     const roll = Math.random();
+    const calmCutoff = Math.max(0.16, 0.32 - t * 0.14);
+    const breezyCutoff = Math.max(0.46, 0.68 - t * 0.16);
+    const rainCutoff = Math.max(0.76, 0.86 - t * 0.04);
+
     let candidate: WeatherStateId;
-    if (roll < 0.32) candidate = 'CALM';
-    else if (roll < 0.68) candidate = 'BREEZY';
-    else if (roll < 0.86) candidate = 'RAIN';
+    if (roll < calmCutoff) candidate = 'CALM';
+    else if (roll < breezyCutoff) candidate = 'BREEZY';
+    else if (roll < rainCutoff) candidate = 'RAIN';
     else candidate = 'STORM';
 
     if (candidate === this.targetState) {
-      candidate = this.targetState === 'BREEZY' ? 'CALM' : 'BREEZY';
+      candidate = this.targetState === 'BREEZY' ? (t > 0.45 ? 'RAIN' : 'CALM') : 'BREEZY';
     }
     return candidate;
   }
@@ -474,8 +479,10 @@ export class WeatherSystem {
     dt: number,
     camera: THREE.Camera,
     lighting: SkyLightingState,
+    tensionFactor = 0,
   ): WeatherStepOutput {
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+    const safeTension = THREE.MathUtils.clamp(tensionFactor, 0, 1);
 
     if (this.externalControl) {
       // Smooth local countdown between 10 Hz server snapshots
@@ -494,12 +501,12 @@ export class WeatherSystem {
         );
       }
     } else {
-      // 2. Natural 3–5 minute weather cycle progression
-      this.cycleTimer += clampedDt;
+      // 2. Natural 3–5 minute weather cycle progression (slightly brisker far offshore / full hold)
+      this.cycleTimer += clampedDt * (1 + safeTension * 0.35);
       if (this.cycleTimer >= this.nextCycleInterval) {
         this.cycleTimer = 0;
         this.nextCycleInterval = 185 + Math.random() * 115;
-        const next = this.pickNextNaturalWeather();
+        const next = this.pickNextNaturalWeather(safeTension);
         if (next === 'STORM' && this.currentState !== 'STORM') {
           this.pendingStormAfterForecast = true;
           this.stormWarningSeconds = STORM_FORECAST_LEAD_SEC;

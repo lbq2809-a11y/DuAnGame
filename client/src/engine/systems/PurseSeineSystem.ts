@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  CatchRecordHighlight,
   CatchSummaryEvent,
   FishHoldState,
   FishSpeciesId,
@@ -190,7 +191,8 @@ export class PurseSeineSystem {
     previousUsedKg: number,
     newUsedKg: number,
     holdFullClipped: boolean,
-  ) => void;
+    addedBySpeciesKg: Record<FishSpeciesId, number>,
+  ) => CatchRecordHighlight[] | void;
 
   // Draw Call 1: InstancedMesh floats (index 0 = blinking orange head buoy, 1..N = yellow floats)
   private readonly floatGeo: THREE.SphereGeometry;
@@ -531,7 +533,8 @@ export class PurseSeineSystem {
       previousUsedKg: number,
       newUsedKg: number,
       holdFullClipped: boolean,
-    ) => void,
+      addedBySpeciesKg: Record<FishSpeciesId, number>,
+    ) => CatchRecordHighlight[] | void,
   ): void {
     this.onCatchAdded = cb;
   }
@@ -643,17 +646,58 @@ export class PurseSeineSystem {
       this.hold.usedKg = Math.min(this.hold.capacityKg, this.hold.usedKg);
     }
 
+    const highlights =
+      this.onCatchAdded?.(
+        addedTotalKg,
+        previousUsedKg,
+        this.hold.usedKg,
+        holdFullClipped,
+        addedBySpecies,
+      ) ?? undefined;
+
     this.lastCatch = {
       id: ++this.catchSeq,
       totalKg: addedTotalKg,
       bySpeciesKg: addedBySpecies,
       wasEmpty: rawKg <= 0,
       holdFullClipped,
+      highlights: highlights && highlights.length > 0 ? highlights : undefined,
     };
 
-    this.onCatchAdded?.(addedTotalKg, previousUsedKg, this.hold.usedKg, holdFullClipped);
+    // Juicy celebratory surface water & leaping-fish splash burst on successful haul (0 extra draw calls)
+    if (addedTotalKg > 0) {
+      const burstX = this.haulRingState.active ? this.haulRingState.cx : this.sternWorldPos.x;
+      const burstZ = this.haulRingState.active ? this.haulRingState.cz : this.sternWorldPos.z;
+      const burstY = this.sternWorldPos.y;
+      this.triggerCatchSplashBurst(burstX, burstZ, burstY, addedTotalKg);
+    }
 
     this.resetToIdle();
+  }
+
+  /** Spawns an energetic radial burst of water spray & thrashing foam particles in the existing pool. */
+  private triggerCatchSplashBurst(cx: number, cz: number, approxY: number, caughtKg: number): void {
+    const burstCount = Math.min(44, Math.max(22, Math.round(caughtKg * 0.08)));
+    let spawned = 0;
+    for (let i = 0; i < BOIL_PARTICLE_COUNT && spawned < burstCount; i++) {
+      const slot = this.boilParticles[i];
+      // Reuse inactive slots first, or overwrite older ones on big catches
+      if (slot.active && slot.age < slot.maxAge * 0.45) continue;
+      const ang = Math.random() * Math.PI * 2;
+      const speed = 1.4 + Math.random() * 3.4;
+      const r = Math.random() * 2.4;
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.65 + Math.random() * 0.55;
+      slot.x = cx + Math.cos(ang) * r;
+      slot.y = approxY + 0.15;
+      slot.z = cz + Math.sin(ang) * r;
+      slot.vx = Math.cos(ang) * speed;
+      slot.vy = 2.8 + Math.random() * 3.6;
+      slot.vz = Math.sin(ang) * speed;
+      slot.size = 0.85 + Math.random() * 0.95;
+      spawned++;
+    }
   }
 
   private resetToIdle(): void {
