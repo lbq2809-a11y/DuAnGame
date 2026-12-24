@@ -33,6 +33,8 @@ export interface PlayerSaveData {
   upgrades: UpgradeLevels;
   cargo: {
     bySpeciesKg: Record<FishSpeciesId, number>;
+    /** Subset of bySpeciesKg caught from Golden Fish Schools (1.8x sale bonus; optional for legacy saves) */
+    goldenBySpeciesKg?: Record<FishSpeciesId, number>;
     freshnessPct: number;
   };
   market: Record<FishSpeciesId, SpeciesMarketQuote>;
@@ -122,8 +124,9 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
       engine: sanitizeLevel(rawUpgrades.engine, 5),
       hold: sanitizeLevel(rawUpgrades.hold, 5),
       sonar: resolvedSonar,
+      hull: sanitizeLevel(rawUpgrades.hull, 5),
+      net: sanitizeLevel(rawUpgrades.net, 5),
       lights: sanitizeLevel(rawUpgrades.lights, 4),
-      net: sanitizeLevel(rawUpgrades.net, 4),
       sonarFuel: resolvedSonar,
     };
 
@@ -138,6 +141,15 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
       ca_nuc: Math.max(0, Math.round(isFiniteNumber(rawBySpecies.ca_nuc) ? rawBySpecies.ca_nuc : 0)),
       ca_trich: Math.max(0, Math.round(isFiniteNumber(rawBySpecies.ca_trich) ? rawBySpecies.ca_trich : 0)),
       ca_ngu: Math.max(0, Math.round(isFiniteNumber(rawBySpecies.ca_ngu) ? rawBySpecies.ca_ngu : 0)),
+    };
+    const rawGoldenBySpecies = (rawCargo.goldenBySpeciesKg && typeof rawCargo.goldenBySpeciesKg === 'object'
+      ? rawCargo.goldenBySpeciesKg
+      : {}) as Record<string, unknown>;
+    const goldenBySpeciesKg: Record<FishSpeciesId, number> = {
+      ca_com: Math.min(bySpeciesKg.ca_com, Math.max(0, Math.round(isFiniteNumber(rawGoldenBySpecies.ca_com) ? rawGoldenBySpecies.ca_com : 0))),
+      ca_nuc: Math.min(bySpeciesKg.ca_nuc, Math.max(0, Math.round(isFiniteNumber(rawGoldenBySpecies.ca_nuc) ? rawGoldenBySpecies.ca_nuc : 0))),
+      ca_trich: Math.min(bySpeciesKg.ca_trich, Math.max(0, Math.round(isFiniteNumber(rawGoldenBySpecies.ca_trich) ? rawGoldenBySpecies.ca_trich : 0))),
+      ca_ngu: Math.min(bySpeciesKg.ca_ngu, Math.max(0, Math.round(isFiniteNumber(rawGoldenBySpecies.ca_ngu) ? rawGoldenBySpecies.ca_ngu : 0))),
     };
     const freshnessPct = isFiniteNumber(rawCargo.freshnessPct)
       ? Math.min(100, Math.max(25, rawCargo.freshnessPct))
@@ -280,7 +292,7 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
       ice: Math.max(0, obj.ice),
       hullIntegrity: Math.min(100, Math.max(10, obj.hullIntegrity)),
       upgrades,
-      cargo: { bySpeciesKg, freshnessPct },
+      cargo: { bySpeciesKg, goldenBySpeciesKg, freshnessPct },
       market: marketValid ? market : (undefined as unknown as Record<FishSpeciesId, SpeciesMarketQuote>),
       world: { timeOfDay, boatX, boatZ, boatYaw, weather },
       stats,

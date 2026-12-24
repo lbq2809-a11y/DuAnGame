@@ -113,6 +113,30 @@ export function TripSummaryModal({
                 +{formatVnd(summary.grossRevenueVnd)}
               </span>
             </div>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-400">↳ Thưởng/chênh lệch giá thị trường</span>
+              <span
+                className={`shrink-0 font-mono font-semibold tabular-nums ${
+                  summary.marketDeltaVnd > 0
+                    ? 'text-emerald-300'
+                    : summary.marketDeltaVnd < 0
+                      ? 'text-rose-300'
+                      : 'text-slate-400'
+                }`}
+              >
+                {summary.marketDeltaVnd > 0
+                  ? `+${formatVnd(summary.marketDeltaVnd)}`
+                  : formatVnd(summary.marketDeltaVnd)}
+              </span>
+            </div>
+            {summary.goldenBonusVnd > 0 && (
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-amber-200">↳ ✨ Thưởng Cá Hoàng Kim (×1.8)</span>
+                <span className="shrink-0 font-mono font-bold text-amber-300 tabular-nums">
+                  +{formatVnd(summary.goldenBonusVnd)}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-300">
                 Phí bến bãi &amp; bảo dưỡng máy{' '}

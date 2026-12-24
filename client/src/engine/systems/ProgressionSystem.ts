@@ -138,6 +138,8 @@ export class ProgressionSystem {
   private sessionSoldKg = 0;
   private sessionWeightedFreshness = 0;
   private sessionGrossRevenueVnd = 0;
+  private sessionMarketDeltaVnd = 0;
+  private sessionGoldenBonusVnd = 0;
   private sessionMaintenanceFeeVnd = 0;
   private sessionMaintenanceFeeRate = 0;
   private sessionSoldBySpecies: Record<FishSpeciesId, number> = {
@@ -157,9 +159,12 @@ export class ProgressionSystem {
 
   /**
    * Records a successful purse-seine haul into the Fish Almanac.
-   * Returns highlight badges (`MỚI!` / `KỶ LỤC!`) for the Catch Toast UI.
+   * Golden School hauls roll heavily weighted trophy specimens for high personal record rates!
    */
-  public recordHaul(bySpeciesKg: Record<FishSpeciesId, number>): CatchRecordHighlight[] {
+  public recordHaul(
+    bySpeciesKg: Record<FishSpeciesId, number>,
+    goldenBySpeciesKg?: Record<FishSpeciesId, number>,
+  ): CatchRecordHighlight[] {
     const highlights: CatchRecordHighlight[] = [];
 
     for (const sp of SPECIES_ORDER) {
@@ -170,17 +175,20 @@ export class ProgressionSystem {
       const meta = ALMANAC_SPECIES_META[sp];
       const wasDiscovered = entry.discovered;
       const prevBest = entry.bestHaulKg;
+      const hadGolden = (goldenBySpeciesKg?.[sp] ?? 0) > 0;
 
       entry.discovered = true;
       entry.totalCaughtKg += kg;
 
-      // Estimate a realistic trophy specimen weight for flavor
+      // Estimate a realistic trophy specimen weight (Golden School hauls strongly favor record-breaking specimens!)
       const [minSp, maxSp] = meta.specimenRangeKg;
       const haulBonus = Math.min(1, kg / 350);
-      const specimenKg = Number(
-        (minSp + (maxSp - minSp) * (0.45 + 0.55 * Math.random() * (0.65 + 0.35 * haulBonus))).toFixed(2),
-      );
-      if (specimenKg > entry.recordSpecimenKg) {
+      const rawSpecimen = hadGolden
+        ? minSp + (maxSp - minSp) * (0.85 + 0.32 * Math.random())
+        : minSp + (maxSp - minSp) * (0.45 + 0.55 * Math.random() * (0.65 + 0.35 * haulBonus));
+      const specimenKg = Number(rawSpecimen.toFixed(2));
+      const brokeSpecimenRecord = specimenKg > entry.recordSpecimenKg;
+      if (brokeSpecimenRecord) {
         entry.recordSpecimenKg = specimenKg;
       }
 
@@ -195,8 +203,8 @@ export class ProgressionSystem {
           isNewRecord: false,
         });
         this.tripNewSpecies.add(meta.name);
-      } else if (kg > prevBest) {
-        entry.bestHaulKg = kg;
+      } else if (kg > prevBest || (hadGolden && brokeSpecimenRecord)) {
+        if (kg > prevBest) entry.bestHaulKg = kg;
         highlights.push({
           speciesId: sp,
           speciesName: meta.name,
@@ -205,7 +213,11 @@ export class ProgressionSystem {
           isNewSpecies: false,
           isNewRecord: true,
         });
-        this.tripNewRecords.push(`${meta.name} (${kg.toLocaleString('vi-VN')} kg)`);
+        this.tripNewRecords.push(
+          hadGolden
+            ? `✨ ${meta.name} Hoàng Kim (${kg.toLocaleString('vi-VN')} kg)`
+            : `${meta.name} (${kg.toLocaleString('vi-VN')} kg)`,
+        );
       }
     }
 
@@ -230,6 +242,8 @@ export class ProgressionSystem {
     isSellAll: boolean,
     maintenanceFeeVnd = 0,
     maintenanceFeeRate = 0,
+    marketDeltaVnd = 0,
+    goldenBonusVnd = 0,
   ): TripSummaryData | null {
     this.ensureCurrentDateOrders();
 
@@ -246,6 +260,8 @@ export class ProgressionSystem {
     this.sessionSoldKg += soldTotalKg;
     this.sessionWeightedFreshness += soldTotalKg * freshnessPct;
     this.sessionGrossRevenueVnd += Math.max(0, Math.round(grossRevenueVnd));
+    this.sessionMarketDeltaVnd += Math.round(marketDeltaVnd);
+    this.sessionGoldenBonusVnd += Math.max(0, Math.round(goldenBonusVnd));
     this.sessionMaintenanceFeeVnd += Math.max(0, Math.round(maintenanceFeeVnd));
     this.sessionMaintenanceFeeRate = Math.max(this.sessionMaintenanceFeeRate, maintenanceFeeRate);
 
@@ -288,6 +304,8 @@ export class ProgressionSystem {
       totalSoldKg: this.sessionSoldKg,
       avgFreshnessPct: avgFreshness,
       grossRevenueVnd: this.sessionGrossRevenueVnd,
+      marketDeltaVnd: this.sessionMarketDeltaVnd,
+      goldenBonusVnd: this.sessionGoldenBonusVnd,
       portMaintenanceFeeVnd: this.sessionMaintenanceFeeVnd,
       portMaintenanceFeeRate: this.sessionMaintenanceFeeRate,
       supplyCostVnd: this.tripSupplyCostVnd,
@@ -309,6 +327,8 @@ export class ProgressionSystem {
     this.sessionSoldKg = 0;
     this.sessionWeightedFreshness = 0;
     this.sessionGrossRevenueVnd = 0;
+    this.sessionMarketDeltaVnd = 0;
+    this.sessionGoldenBonusVnd = 0;
     this.sessionMaintenanceFeeVnd = 0;
     this.sessionMaintenanceFeeRate = 0;
     this.sessionSoldBySpecies = { ca_com: 0, ca_nuc: 0, ca_trich: 0, ca_ngu: 0 };

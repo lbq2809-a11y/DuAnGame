@@ -42,22 +42,28 @@ public class EconomyService {
     public static final double[] ICE_CAPACITY_BY_LEVEL = { 400.0, 550.0, 720.0, 920.0, 1150.0 };
     public static final double[] FUEL_CAPACITY_BY_LEVEL = { 300.0, 400.0, 520.0, 680.0, 880.0 };
 
-    // Upgrade costs matching client/src/engine/systems/UpgradeSystem.ts 1:1 (Core Lv1->5: 2M/3.5M/6M/10M)
+    // Upgrade costs matching client/src/engine/systems/UpgradeSystem.ts 1:1 (5 Core Lv1->5: 2M/3.5M/6M/10M)
     private static final Map<String, long[]> UPGRADE_COSTS = Map.of(
             "engine", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
             "hold", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
             "sonar", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
-            "lights", new long[] { 0L, 4_000_000L, 11_500_000L, 26_000_000L },
-            "net", new long[] { 0L, 5_000_000L, 14_000_000L, 32_000_000L }
+            "hull", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
+            "net", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
+            "lights", new long[] { 0L, 4_000_000L, 11_500_000L, 26_000_000L }
     );
 
     private static final Map<String, String> UPGRADE_LABELS = Map.of(
             "engine", "Động cơ",
             "hold", "Hầm lạnh",
             "sonar", "Radar Sonar",
-            "lights", "Giàn đèn Cao áp",
-            "net", "Lưới Vây & Tời Kéo"
+            "hull", "Vỏ tàu gia cố",
+            "net", "Lưới & Tời thủy lực",
+            "lights", "Giàn đèn Cao áp"
     );
+
+    private static final double MARKET_MULT_MIN = 0.80; // -20% floor
+    private static final double MARKET_MULT_MAX = 1.55; // +55% surge ceiling
+    private static final double GOLDEN_EXTRA_MULT = 0.80; // Golden School total = 1.8x (1.0 + 0.8 bonus)
 
     private static final long FUEL_PRICE_PER_LITER = 22_000L;
     private static final long ICE_PRICE_PER_KG = 2_500L;
@@ -85,11 +91,13 @@ public class EconomyService {
             int soldKg,
             JsonNode save,
             long grossRevenueVnd,
+            long marketDeltaVnd,
+            long goldenBonusVnd,
             long maintenanceFeeVnd,
             double maintenanceFeeRate
     ) {
         public EconomyActionResult(boolean ok, String message, long deltaVnd, int soldKg, JsonNode save) {
-            this(ok, message, deltaVnd, soldKg, save, Math.max(0L, deltaVnd), 0L, 0.0);
+            this(ok, message, deltaVnd, soldKg, save, Math.max(0L, deltaVnd), 0L, 0L, 0L, 0.0);
         }
     }
 
@@ -115,24 +123,31 @@ public class EconomyService {
         int engineLv = clampCoreLevel(upgradesNode.path("engine").asInt(1));
         int holdLevel = clampCoreLevel(upgradesNode.path("hold").asInt(1));
         int sonarLv = resolveSonarLevel(upgradesNode);
-        int totalCoreLevel = engineLv + holdLevel + sonarLv;
-        double feeRate = totalCoreLevel > 3 ? PORT_MAINTENANCE_FEE_RATE : 0.0;
+        int hullLv = clampCoreLevel(upgradesNode.path("hull").asInt(1));
+        int netLv = clampCoreLevel(upgradesNode.path("net").asInt(1));
+        // 5 core categories: Level 1 starter sum = 5 -> exempt (0%); fee 4% activates when total > 5
+        int totalCoreLevel = engineLv + holdLevel + sonarLv + hullLv + netLv;
+        double feeRate = totalCoreLevel > 5 ? PORT_MAINTENANCE_FEE_RATE : 0.0;
         int maxHoldKg = FISH_CAPACITY_BY_LEVEL[holdLevel - 1];
 
         ObjectNode cargoNode = ensureObject(root, "cargo");
         ObjectNode bySpecies = ensureObject(cargoNode, "bySpeciesKg");
+        ObjectNode goldenBySpecies = ensureObject(cargoNode, "goldenBySpeciesKg");
         double freshnessPct = clampDouble(cargoNode.path("freshnessPct").asDouble(100.0), 25.0, 100.0);
         double freshnessMult = computeFreshnessMultiplier(freshnessPct);
 
-        // Enforce hold capacity clamp before valuing fish (anti-cheat)
+        // Enforce hold capacity clamp & golden subset clamp before valuing fish (anti-cheat)
         clampCargoToCapacity(bySpecies, maxHoldKg);
+        clampGoldenToCargo(bySpecies, goldenBySpecies);
 
         boolean sellAll = (speciesId == null || speciesId.isBlank());
         if (!sellAll && !BASE_PRICES.containsKey(speciesId)) {
             return new EconomyActionResult(false, "Loài cá không hợp lệ.", 0, 0, null);
         }
 
-        long totalRevenue = 0L;
+        long totalBaseRevenue = 0L;
+        long totalMarketRevenue = 0L;
+        long totalGoldenBonus = 0L;
         int totalSoldKg = 0;
         JsonNode marketNode = root.path("market");
 
@@ -141,11 +156,16 @@ public class EconomyService {
             int kg = Math.max(0, (int) Math.round(bySpecies.path(sp).asDouble(0.0)));
             if (kg <= 0) continue;
 
-            int unitPrice = resolveSafeMarketPrice(marketNode, sp);
-            long revenue = Math.round(kg * unitPrice * freshnessMult);
-            totalRevenue += revenue;
+            int goldenKg = Math.min(kg, Math.max(0, (int) Math.round(goldenBySpecies.path(sp).asDouble(0.0))));
+            long baseUnitPrice = Math.round(BASE_PRICES.get(sp) * freshnessMult);
+            long marketUnitPrice = Math.round(resolveSafeMarketPrice(marketNode, sp) * freshnessMult);
+
+            totalBaseRevenue += Math.round(kg * (double) baseUnitPrice);
+            totalMarketRevenue += Math.round(kg * (double) marketUnitPrice);
+            totalGoldenBonus += Math.round(goldenKg * (double) marketUnitPrice * GOLDEN_EXTRA_MULT);
             totalSoldKg += kg;
             bySpecies.put(sp, 0);
+            goldenBySpecies.put(sp, 0);
         }
 
         if (totalSoldKg <= 0) {
@@ -157,7 +177,8 @@ public class EconomyService {
             cargoNode.put("freshnessPct", 100);
         }
 
-        long grossRevenue = totalRevenue;
+        long marketDeltaVnd = totalMarketRevenue - totalBaseRevenue;
+        long grossRevenue = totalMarketRevenue + totalGoldenBonus;
         long maintenanceFeeVnd = feeRate > 0.0 ? Math.round(grossRevenue * feeRate) : 0L;
         long netRevenue = Math.max(0L, grossRevenue - maintenanceFeeVnd);
 
@@ -180,14 +201,28 @@ public class EconomyService {
             );
         }
 
+        String goldenSuffix = totalGoldenBonus > 0L
+                ? " · ✨ Hoàng Kim +" + formatVnd(totalGoldenBonus)
+                : "";
         String feeSuffix = maintenanceFeeVnd > 0L
                 ? " (phí bến bãi 4%: -" + formatVnd(maintenanceFeeVnd) + ")"
                 : "";
         String msg = sellAll
-                ? "💰 Đã bán toàn bộ " + formatNumber(totalSoldKg) + " kg cá — Thực nhận +" + formatVnd(netRevenue) + feeSuffix + "!"
+                ? "💰 Đã bán toàn bộ " + formatNumber(totalSoldKg) + " kg cá — Thực nhận +" + formatVnd(netRevenue) + goldenSuffix + feeSuffix + "!"
                 : "💰 Đã bán " + formatNumber(totalSoldKg) + " kg " + SPECIES_NAMES.get(speciesId)
-                        + " — Thực nhận +" + formatVnd(netRevenue) + feeSuffix + "!";
-        return new EconomyActionResult(true, msg, netRevenue, totalSoldKg, root, grossRevenue, maintenanceFeeVnd, feeRate);
+                        + " — Thực nhận +" + formatVnd(netRevenue) + goldenSuffix + feeSuffix + "!";
+        return new EconomyActionResult(
+                true,
+                msg,
+                netRevenue,
+                totalSoldKg,
+                root,
+                grossRevenue,
+                marketDeltaVnd,
+                totalGoldenBonus,
+                maintenanceFeeVnd,
+                feeRate
+        );
     }
 
     /** Authoritative Port supply refill (Diesel Fuel, Cold Ice, or Hull Repair). */
@@ -205,7 +240,9 @@ public class EconomyService {
         int engineLv = clampCoreLevel(upgradesNode.path("engine").asInt(1));
         int holdLv = clampCoreLevel(upgradesNode.path("hold").asInt(1));
         int sonarLv = resolveSonarLevel(upgradesNode);
-        double avgCoreLv = (engineLv + holdLv + sonarLv) / 3.0;
+        int hullLv = clampCoreLevel(upgradesNode.path("hull").asInt(1));
+        int netLv = clampCoreLevel(upgradesNode.path("net").asInt(1));
+        double avgCoreLv = (engineLv + holdLv + sonarLv + hullLv + netLv) / 5.0;
         long effectiveRepairPricePerPct = Math.round(REPAIR_PRICE_PER_PCT * (1.0 + (avgCoreLv - 1.0) * 0.15));
         double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarLv - 1];
         double maxIce = ICE_CAPACITY_BY_LEVEL[holdLv - 1];
@@ -356,9 +393,13 @@ public class EconomyService {
                 root.put("hullIntegrity", Math.max(currentHull, 25.0));
                 ObjectNode cargoNode = ensureObject(root, "cargo");
                 ObjectNode bySpecies = ensureObject(cargoNode, "bySpeciesKg");
+                ObjectNode goldenBySpecies = ensureObject(cargoNode, "goldenBySpeciesKg");
                 for (String sp : SPECIES_KEYS) {
                     int kg = Math.max(0, (int) Math.round(bySpecies.path(sp).asDouble(0.0)));
-                    bySpecies.put(sp, (int) Math.floor(kg * 0.6));
+                    int nextKg = (int) Math.floor(kg * 0.6);
+                    bySpecies.put(sp, nextKg);
+                    int gKg = Math.max(0, (int) Math.round(goldenBySpecies.path(sp).asDouble(0.0)));
+                    goldenBySpecies.put(sp, Math.min(nextKg, (int) Math.floor(gKg * 0.6)));
                 }
             }
             message = "⚓ SAR-37 đã lai dắt tàu về Cảng cá Quỳnh Lập an toàn (-" + formatVnd(feePaid) + ").";
@@ -398,26 +439,28 @@ public class EconomyService {
 
         ObjectNode dbRoot = parseOrCreateRoot(entity);
 
-        // 1. Lock authoritative money & upgrade levels from PostgreSQL (anti-cheat!)
+        // 1. Lock authoritative money & all 5 core + 1 aux upgrade levels from PostgreSQL (anti-cheat!)
         long authMoney = Math.max(0L, dbRoot.path("money").asLong(SaveValidationService.INITIAL_MONEY_VND));
         ObjectNode dbUpgrades = ensureObject(dbRoot, "upgrades");
         int authEngine = clampCoreLevel(dbUpgrades.path("engine").asInt(1));
         int authHold = clampCoreLevel(dbUpgrades.path("hold").asInt(1));
         int authSonar = resolveSonarLevel(dbUpgrades);
+        int authHull = clampCoreLevel(dbUpgrades.path("hull").asInt(1));
+        int authNet = clampCoreLevel(dbUpgrades.path("net").asInt(1));
         int authLights = clampLevel(dbUpgrades.path("lights").asInt(1), 4);
-        int authNet = clampLevel(dbUpgrades.path("net").asInt(1), 4);
 
         ObjectNode lockedUpgrades = objectMapper.createObjectNode();
         lockedUpgrades.put("engine", authEngine);
         lockedUpgrades.put("hold", authHold);
         lockedUpgrades.put("sonar", authSonar);
+        lockedUpgrades.put("hull", authHull);
+        lockedUpgrades.put("net", authNet);
         lockedUpgrades.put("sonarFuel", authSonar);
         lockedUpgrades.put("lights", authLights);
-        lockedUpgrades.put("net", authNet);
         incomingRoot.put("money", authMoney);
         incomingRoot.set("upgrades", lockedUpgrades);
 
-        // 2. Clamp fuel, ice, hull & fish cargo strictly to the authoritative upgrade tier capacities
+        // 2. Clamp fuel, ice, hull & fish cargo (+ golden subset) strictly to authoritative upgrade tier caps
         double maxFuel = FUEL_CAPACITY_BY_LEVEL[authSonar - 1];
         double maxIce = ICE_CAPACITY_BY_LEVEL[authHold - 1];
         int maxFishKg = FISH_CAPACITY_BY_LEVEL[authHold - 1];
@@ -428,19 +471,21 @@ public class EconomyService {
 
         ObjectNode cargoNode = ensureObject(incomingRoot, "cargo");
         ObjectNode bySpecies = ensureObject(cargoNode, "bySpeciesKg");
+        ObjectNode goldenBySpecies = ensureObject(cargoNode, "goldenBySpeciesKg");
         clampCargoToCapacity(bySpecies, maxFishKg);
+        clampGoldenToCargo(bySpecies, goldenBySpecies);
 
-        // 3. Sanitize market multipliers inside [0.80, 1.30]
+        // 3. Sanitize 2-phase dynamic market multipliers inside [-20% .. +55%] -> [0.80, 1.55]
         if (incomingRoot.has("market") && incomingRoot.get("market").isObject()) {
             ObjectNode marketNode = (ObjectNode) incomingRoot.get("market");
             for (String sp : SPECIES_KEYS) {
                 if (marketNode.has(sp) && marketNode.get(sp).isObject()) {
                     ObjectNode q = (ObjectNode) marketNode.get(sp);
                     int base = BASE_PRICES.get(sp);
-                    double mult = clampDouble(q.path("multiplier").asDouble(1.0), 0.80, 1.30);
+                    double mult = clampDouble(q.path("multiplier").asDouble(1.0), MARKET_MULT_MIN, MARKET_MULT_MAX);
                     q.put("basePriceVnd", base);
                     q.put("multiplier", Math.round(mult * 100.0) / 100.0);
-                    q.put("currentPriceVnd", Math.round(base * mult / 500.0) * 500L);
+                    q.put("currentPriceVnd", Math.round((base * mult) / 1000.0) * 1000L);
                 }
             }
         }
@@ -654,6 +699,14 @@ public class EconomyService {
         }
     }
 
+    private void clampGoldenToCargo(ObjectNode bySpecies, ObjectNode goldenBySpecies) {
+        for (String sp : SPECIES_KEYS) {
+            int have = Math.max(0, bySpecies.path(sp).asInt(0));
+            int rawGolden = Math.max(0, (int) Math.round(goldenBySpecies.path(sp).asDouble(0.0)));
+            goldenBySpecies.put(sp, Math.min(have, rawGolden));
+        }
+    }
+
     private int sumCargo(ObjectNode bySpecies) {
         int sum = 0;
         for (String sp : SPECIES_KEYS) {
@@ -665,8 +718,12 @@ public class EconomyService {
     private int resolveSafeMarketPrice(JsonNode marketNode, String speciesId) {
         int base = BASE_PRICES.getOrDefault(speciesId, 35_000);
         if (marketNode != null && marketNode.has(speciesId)) {
-            double mult = clampDouble(marketNode.path(speciesId).path("multiplier").asDouble(1.0), 0.80, 1.30);
-            return (int) (Math.round((base * mult) / 500.0) * 500L);
+            double mult = clampDouble(
+                    marketNode.path(speciesId).path("multiplier").asDouble(1.0),
+                    MARKET_MULT_MIN,
+                    MARKET_MULT_MAX
+            );
+            return (int) (Math.round((base * mult) / 1000.0) * 1000L);
         }
         return base;
     }

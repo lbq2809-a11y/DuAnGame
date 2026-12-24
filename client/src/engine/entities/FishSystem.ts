@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import type {
   FishSpeciesId,
   SonarBuoyBlip,
+  SonarGoldenBlip,
   SonarSchoolBlip,
   SonarSnapshot,
   UpgradeLevel,
 } from '../../types/environment';
+import { SeagullFlockVisual } from '../effects/SeagullFlockVisual';
 import { PORT_DOCKING_ZONE, PORT_EXCLUSION_ZONE } from '../environment/PortSystem';
 import type { SkyLightingState } from '../environment/SkySystem';
 import { getWaveHeightAndNormal } from '../utils/WaveMath';
@@ -112,6 +114,19 @@ export interface FishSchool {
   isStarterTarget?: boolean;
   /** Deep offshore high-value pelagic school unlocked exclusively by Radar Sonar Lv 5 */
   isDeepOffshore?: boolean;
+  /** Timed Golden Fish School event (1.8x sale value, 3D circling seagulls, high trophy record rate) */
+  isGoldenSchool?: boolean;
+  goldenRemainingSec?: number;
+}
+
+export interface GoldenSchoolSpawnEvent {
+  speciesId: FishSpeciesId;
+  speciesName: string;
+  x: number;
+  z: number;
+  bearingLabel: string;
+  distanceFromPort: number;
+  durationSec: number;
 }
 
 export interface FishSystemUpdateInput {
@@ -147,12 +162,19 @@ export interface FishPolygonCatchResult {
   totalKg: number;
   bySpecies: Record<FishSpeciesId, number>;
   bySpeciesKg: Record<FishSpeciesId, number>;
+  goldenBySpeciesKg: Record<FishSpeciesId, number>;
+  goldenTotalKg: number;
   schoolIds: string[];
 }
 
 const SCHOOL_COUNT = 9;
 const DEEP_OFFSHORE_SCHOOL_COUNT = 3;
 const DEEP_OFFSHORE_MIN_PORT_DIST = 250;
+const GOLDEN_FIRST_SPAWN_MIN_SEC = 55;
+const GOLDEN_FIRST_SPAWN_MAX_SEC = 80;
+const GOLDEN_RESPAWN_MIN_SEC = 180; // 3 minutes
+const GOLDEN_RESPAWN_MAX_SEC = 240; // 4 minutes
+const GOLDEN_DURATION_SEC = 150; // 2.5 minutes
 const RESPAWN_DISTANCE = 600;
 const VISIBLE_FISH_RANGE = 140;
 const MAX_FISH_INSTANCES = 320;
@@ -363,6 +385,14 @@ export class FishSystem {
   private readonly slotSeeds: Float32Array;
   private engineSpookWarningActive = false;
 
+  // Golden Fish School timed event + 1-InstancedMesh 3D Seagull Flock
+  private readonly seagullFlock: SeagullFlockVisual;
+  private goldenSpawnTimer =
+    GOLDEN_FIRST_SPAWN_MIN_SEC +
+    Math.random() * (GOLDEN_FIRST_SPAWN_MAX_SEC - GOLDEN_FIRST_SPAWN_MIN_SEC);
+  private onGoldenSchoolSpawned?: (info: GoldenSchoolSpawnEvent) => void;
+  private onGoldenSchoolExpired?: () => void;
+
   constructor(scene: THREE.Scene) {
     this.scene = scene;
 
@@ -456,6 +486,107 @@ export class FishSystem {
     this.ripplePoints.frustumCulled = false;
     this.ripplePoints.renderOrder = 3;
     this.scene.add(this.ripplePoints);
+
+    // --- 3D Seagull Flock (strictly 1 InstancedMesh, 0 PointLights, castShadow = false) ---
+    this.seagullFlock = new SeagullFlockVisual(this.scene);
+  }
+
+  public setGoldenEventCallbacks(callbacks: {
+    onSpawned?: (info: GoldenSchoolSpawnEvent) => void;
+    onExpired?: () => void;
+  }): void {
+    this.onGoldenSchoolSpawned = callbacks.onSpawned;
+    this.onGoldenSchoolExpired = callbacks.onExpired;
+  }
+
+  private getActiveGoldenSchool(): FishSchool | null {
+    for (let i = 0; i < this.schools.length; i++) {
+      if (this.schools[i].isGoldenSchool) return this.schools[i];
+    }
+    return null;
+  }
+
+  private removeActiveGoldenSchool(expiredNaturally: boolean): void {
+    for (let i = this.schools.length - 1; i >= 0; i--) {
+      if (this.schools[i].isGoldenSchool) {
+        this.schools.splice(i, 1);
+      }
+    }
+    this.seagullFlock.setActive(false);
+    this.goldenSpawnTimer =
+      GOLDEN_RESPAWN_MIN_SEC + Math.random() * (GOLDEN_RESPAWN_MAX_SEC - GOLDEN_RESPAWN_MIN_SEC);
+    if (expiredNaturally) {
+      this.onGoldenSchoolExpired?.();
+    }
+  }
+
+  private spawnGoldenSchool(boatX: number, boatZ: number, isWindyOrStorm: boolean): void {
+    if (this.getActiveGoldenSchool()) return;
+
+    // Place in offshore waters (or slightly farther out in windy/stormy areas for risk-reward)
+    const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.45;
+    const dist = (isWindyOrStorm ? 195 : 225) + Math.random() * 145;
+    let rawX = boatX * 0.45 + Math.cos(angle) * dist;
+    let rawZ = Math.min(-145, Math.min(boatZ, 0) + Math.sin(angle) * dist);
+    const portDist = Math.hypot(
+      rawX - PORT_DOCKING_ZONE.centerX,
+      rawZ - PORT_DOCKING_ZONE.centerZ,
+    );
+    if (portDist < 220 || isInsidePortExclusion(rawX, rawZ)) {
+      rawX = (Math.random() - 0.5) * 260;
+      rawZ = -205 - Math.random() * 140;
+    }
+    const safePos = clampSpawnOutsidePort(rawX, rawZ);
+
+    // Rare high-value pelagic species (72% Cá ngừ con, 28% Cá nục)
+    const spId: FishSpeciesId = Math.random() < 0.72 ? 'ca_ngu' : 'ca_nuc';
+    const species = FISH_SPECIES[spId];
+    const count = spId === 'ca_ngu' ? Math.round(74 + Math.random() * 40) : Math.round(160 + Math.random() * 65);
+    const wanderAngle = Math.random() * Math.PI * 2;
+
+    const golden: FishSchool = {
+      id: `golden_school_${++this.schoolSeq}`,
+      species,
+      x: safePos.x,
+      z: safePos.z,
+      vx: Math.cos(wanderAngle) * species.cruiseSpeed * 0.72,
+      vz: Math.sin(wanderAngle) * species.cruiseSpeed * 0.72,
+      depth: -1.85,
+      targetDepth: -1.65,
+      radius: species.baseRadius * 1.15,
+      count,
+      attractionLevel: 0.42,
+      spookTimer: 0,
+      wanderAngle,
+      wanderChangeTimer: 6 + Math.random() * 5,
+      orbitDir: Math.random() < 0.5 ? 1 : -1,
+      isStarterTarget: false,
+      isDeepOffshore: false,
+      isGoldenSchool: true,
+      goldenRemainingSec: GOLDEN_DURATION_SEC,
+    };
+
+    this.schools.push(golden);
+    this.seagullFlock.setActive(true);
+
+    const dxP = safePos.x - PORT_DOCKING_ZONE.centerX;
+    const dzP = safePos.z - PORT_DOCKING_ZONE.centerZ;
+    const distanceFromPort = Math.round(Math.hypot(dxP, dzP));
+    let bearingLabel = 'Bắc ngoài khơi';
+    if (dxP > 75 && dzP < -60) bearingLabel = 'Đông Bắc ngoài khơi';
+    else if (dxP < -75 && dzP < -60) bearingLabel = 'Tây Bắc ngoài khơi';
+    else if (dxP > 85) bearingLabel = 'hướng Đông ngoài khơi';
+    else if (dxP < -85) bearingLabel = 'hướng Tây ngoài khơi';
+
+    this.onGoldenSchoolSpawned?.({
+      speciesId: spId,
+      speciesName: species.name,
+      x: safePos.x,
+      z: safePos.z,
+      bearingLabel,
+      distanceFromPort,
+      durationSec: GOLDEN_DURATION_SEC,
+    });
   }
 
   private createSchoolAt(rawX: number, rawZ: number, boostHighValue = false): FishSchool {
@@ -550,7 +681,7 @@ export class FishSystem {
 
     for (let i = 0; i < this.schools.length; i++) {
       const sc = this.schools[i];
-      if (sc.isDeepOffshore) continue;
+      if (sc.isDeepOffshore || sc.isGoldenSchool) continue;
       sc.isStarterTarget = false;
       const isEasySpecies = sc.species.id === 'ca_com' || sc.species.id === 'ca_nuc';
       if (!isEasySpecies || sc.count < 95) continue;
@@ -579,7 +710,7 @@ export class FishSystem {
     let replaceIdx = 0;
     let maxDist = -1;
     for (let i = 0; i < this.schools.length; i++) {
-      if (this.schools[i].isDeepOffshore) continue;
+      if (this.schools[i].isDeepOffshore || this.schools[i].isGoldenSchool) continue;
       const d = Math.hypot(
         this.schools[i].x - PORT_DOCKING_ZONE.centerX,
         this.schools[i].z - PORT_DOCKING_ZONE.centerZ,
@@ -751,6 +882,22 @@ export class FishSystem {
     this.engineSpookWarningActive = false;
 
     // -------------------------------------------------------------------------
+    // 0. Golden Fish School Event Lifecycle (3–4 min interval, 2.5 min active duration)
+    // -------------------------------------------------------------------------
+    const activeGolden = this.getActiveGoldenSchool();
+    if (activeGolden) {
+      activeGolden.goldenRemainingSec = Math.max(0, (activeGolden.goldenRemainingSec ?? 0) - dt);
+      if (activeGolden.goldenRemainingSec <= 0) {
+        this.removeActiveGoldenSchool(true);
+      }
+    } else {
+      this.goldenSpawnTimer -= dt;
+      if (this.goldenSpawnTimer <= 0) {
+        this.spawnGoldenSchool(boatX, boatZ, isRainOrStorm || waveIntensity >= 1.25);
+      }
+    }
+
+    // -------------------------------------------------------------------------
     // 1. Update Fish School AI (Floating Light Buoy Hold, Spook Rules, Boat Light Gather, Wander)
     // -------------------------------------------------------------------------
     for (let i = 0; i < this.schools.length; i++) {
@@ -759,7 +906,7 @@ export class FishSystem {
       const dzBoat = sc.z - boatZ;
       const distToBoat = Math.hypot(dxBoat, dzBoat);
 
-      if (distToBoat > RESPAWN_DISTANCE) {
+      if (distToBoat > RESPAWN_DISTANCE && !sc.isGoldenSchool) {
         const aheadAngle = Math.atan2(boatFwdZ, boatFwdX) + (Math.random() - 0.5) * 1.45;
         if (sc.isDeepOffshore) {
           this.schools[i] = this.createDeepOffshoreSchool(boatX, boatZ, aheadAngle);
@@ -931,8 +1078,16 @@ export class FishSystem {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Render Nearby Fish Schools + Active Thrashing Haul Fish via Single InstancedMesh
+    // 2. Render Nearby Fish Schools + Active Thrashing Haul Fish + 3D Seagulls Above Golden School
     // -------------------------------------------------------------------------
+    const goldenNow = this.getActiveGoldenSchool();
+    if (goldenNow) {
+      this.seagullFlock.setActive(true);
+      this.seagullFlock.update(elapsedSeconds, goldenNow.x, goldenNow.z, lighting);
+    } else {
+      this.seagullFlock.setActive(false);
+    }
+
     this.updateVisualInstances(
       elapsedSeconds,
       waveIntensity,
@@ -1036,7 +1191,7 @@ export class FishSystem {
       );
 
       const centerWaveY = getWaveHeightAndNormal(sc.x, sc.z, elapsedSeconds, waveIntensity).height;
-      this.scratchColor.setHex(sc.species.colorHex);
+      this.scratchColor.setHex(sc.isGoldenSchool ? 0xffe066 : sc.species.colorHex);
 
       for (let f = 0; f < quota && fishIdx < MAX_FISH_INSTANCES; f++) {
         const s0 = this.slotSeeds[fishIdx * 4];
@@ -1165,24 +1320,28 @@ export class FishSystem {
     }
 
     if (!best) return null;
+    const label = best.isGoldenSchool
+      ? `✨ ${best.species.name} (Hoàng Kim)`
+      : best.isDeepOffshore
+        ? `${best.species.name} (Tầng sâu)`
+        : best.species.name;
     return {
-      speciesName: best.isDeepOffshore ? `${best.species.name} (Tầng sâu)` : best.species.name,
+      speciesName: label,
       distance: bestDist,
       depth: best.depth,
       attractionLevel: best.attractionLevel,
       count: best.count,
       spooked: best.spookTimer > 0,
-      isHighValue: best.species.valueTier >= 3,
+      isHighValue: best.species.valueTier >= 3 || Boolean(best.isGoldenSchool),
       isDeepOffshore: Boolean(best.isDeepOffshore),
+      isGoldenSchool: Boolean(best.isGoldenSchool),
     };
   }
 
   /**
    * Evaluates 20 stratified sample points per school against a closed 2D purse-seine polygon.
-   * Capture efficiency depends on depth & light gathering:
-   *   - Light-gathered shallow fish: 80–95% caught
-   *   - Deep ungathered fish: 25–45% caught (many escape underneath the net bottom!)
-   * When `deductFromSchools = true`, deducts caught fish and respawns depleted schools elsewhere.
+   * Incorporates Hydraulic Net yield bonus (+14%/lv), rough-wave fish slippage protection (Lv 3+),
+   * and Golden Fish School (1.8x sale bonus) tracking.
    */
   public getFishInPolygon(
     polygonXZ: readonly { x: number; z: number }[],
@@ -1191,6 +1350,9 @@ export class FishSystem {
     boatZ = 0,
     catchRetentionBonus = 0,
     sonarLevel: UpgradeLevel = 1,
+    catchYieldMult = 1.0,
+    waveIntensity = 1.0,
+    waveSlippageProtection = 0,
   ): FishPolygonCatchResult {
     const bySpecies: Record<FishSpeciesId, number> = {
       ca_com: 0,
@@ -1204,17 +1366,30 @@ export class FishSystem {
       ca_trich: 0,
       ca_ngu: 0,
     };
+    const goldenBySpeciesKg: Record<FishSpeciesId, number> = {
+      ca_com: 0,
+      ca_nuc: 0,
+      ca_trich: 0,
+      ca_ngu: 0,
+    };
     const schoolIds: string[] = [];
     let totalCount = 0;
     let totalKg = 0;
+    let goldenTotalKg = 0;
 
     if (polygonXZ.length < 3) {
-      return { totalCount, totalKg, bySpecies, bySpeciesKg, schoolIds };
+      return { totalCount, totalKg, bySpecies, bySpeciesKg, goldenBySpeciesKg, goldenTotalKg, schoolIds };
     }
+
+    // Rough-sea fish slippage (up to -28% in storm waves at Lv1; cut dramatically by Hydraulic Net Lv3+)
+    const roughWaveFactor = THREE.MathUtils.clamp((waveIntensity - 1.15) / 0.85, 0, 1);
+    const waveSlippageLoss = roughWaveFactor * 0.28 * (1 - THREE.MathUtils.clamp(waveSlippageProtection, 0, 0.95));
+    const netEfficiencyMult = Math.max(0.65, catchYieldMult * (1 - waveSlippageLoss));
 
     const canTrackDeep = sonarLevel >= 5;
     // 20-point stratified footprint per school: 1 center + 6 inner ring (0.42r) + 13 outer ring (0.82r)
     const sampleCount = 20;
+    let goldenDepleted = false;
 
     for (let i = 0; i < this.schools.length; i++) {
       const sc = this.schools[i];
@@ -1252,16 +1427,28 @@ export class FishSystem {
 
         const caughtCount = Math.min(sc.count, Math.round(sc.count * areaFraction * captureEfficiency));
         if (caughtCount > 0) {
-          const caughtKg = Math.round(caughtCount * sc.species.kgPerCount);
+          const caughtKg = Math.max(1, Math.round(caughtCount * sc.species.kgPerCount * netEfficiencyMult));
           bySpecies[sc.species.id] += caughtCount;
           bySpeciesKg[sc.species.id] += caughtKg;
+          if (sc.isGoldenSchool) {
+            goldenBySpeciesKg[sc.species.id] += caughtKg;
+            goldenTotalKg += caughtKg;
+          }
           totalCount += caughtCount;
           totalKg += caughtKg;
           schoolIds.push(sc.id);
 
           if (deductFromSchools) {
             sc.count -= caughtCount;
-            if (sc.count < 25) {
+            if (sc.isGoldenSchool) {
+              if (sc.count < 28) {
+                goldenDepleted = true;
+              } else {
+                sc.spookTimer = 5.0;
+                sc.attractionLevel = 0.25;
+                sc.targetDepth = -3.8;
+              }
+            } else if (sc.count < 25) {
               // Depleted school disperses & respawns fresh further out on the sea
               if (sc.isDeepOffshore) {
                 this.schools[i] = this.createDeepOffshoreSchool(boatX, boatZ);
@@ -1284,7 +1471,19 @@ export class FishSystem {
       }
     }
 
-    return { totalCount, totalKg, bySpecies, bySpeciesKg, schoolIds };
+    if (goldenDepleted) {
+      this.removeActiveGoldenSchool(false);
+    }
+
+    return {
+      totalCount,
+      totalKg,
+      bySpecies,
+      bySpeciesKg,
+      goldenBySpeciesKg,
+      goldenTotalKg,
+      schoolIds,
+    };
   }
 
   public getNearestSchoolWorldPosition(
@@ -1354,7 +1553,11 @@ export class FishSystem {
       schoolBlips.push({
         id: sc.id,
         speciesId: sc.species.id,
-        speciesName: sc.isDeepOffshore ? `${sc.species.name} (Tầng sâu)` : sc.species.name,
+        speciesName: sc.isGoldenSchool
+          ? `✨ ${sc.species.name} (Hoàng Kim)`
+          : sc.isDeepOffshore
+            ? `${sc.species.name} (Tầng sâu)`
+            : sc.species.name,
         relRight,
         relForward,
         distance: dist,
@@ -1365,8 +1568,9 @@ export class FishSystem {
         densityScore,
         spooked: sc.spookTimer > 0,
         isStarterTarget: Boolean(sc.isStarterTarget),
-        isHighValue: sc.species.valueTier >= 3 || Boolean(sc.isDeepOffshore),
+        isHighValue: sc.species.valueTier >= 3 || Boolean(sc.isDeepOffshore) || Boolean(sc.isGoldenSchool),
         isDeepOffshore: Boolean(sc.isDeepOffshore),
+        isGoldenSchool: Boolean(sc.isGoldenSchool),
       });
     }
 
@@ -1408,6 +1612,20 @@ export class FishSystem {
       distance: Math.hypot(portDx, portDz),
     };
 
+    const activeGolden = this.getActiveGoldenSchool();
+    let goldenSchool: SonarGoldenBlip | null = null;
+    if (activeGolden) {
+      const gdx = activeGolden.x - boatX;
+      const gdz = activeGolden.z - boatZ;
+      goldenSchool = {
+        relRight: gdx * rightX + gdz * rightZ,
+        relForward: gdx * fwdX + gdz * fwdZ,
+        distance: Math.hypot(gdx, gdz),
+        remainingSeconds: Math.max(0, Math.ceil(activeGolden.goldenRemainingSec ?? 0)),
+        speciesName: activeGolden.species.name,
+      };
+    }
+
     return {
       rangeMeters: activeRange,
       schools: schoolBlips,
@@ -1419,6 +1637,7 @@ export class FishSystem {
       netCanClose,
       lightBuoy: lightBuoyBlip,
       portBlip,
+      goldenSchool,
       remoteBoats: [],
       nearestSchool: this.getNearestSchoolInfo(boatX, boatZ, activeRange, sonarLevel),
       engineWarning: this.engineSpookWarningActive,
@@ -1429,6 +1648,8 @@ export class FishSystem {
   }
 
   public dispose(): void {
+    this.seagullFlock.dispose();
+
     this.scene.remove(this.fishInstancedMesh);
     this.fishGeo.dispose();
     this.fishMat.dispose();

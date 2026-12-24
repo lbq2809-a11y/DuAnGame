@@ -388,6 +388,8 @@ export interface EconomyActionResponse {
   deltaVnd: number;
   soldKg: number;
   grossRevenueVnd?: number;
+  marketDeltaVnd?: number;
+  goldenBonusVnd?: number;
   maintenanceFeeVnd?: number;
   maintenanceFeeRate?: number;
   save: PlayerSaveData | null;
@@ -462,6 +464,10 @@ async function postEconomyAction(
       soldKg: Number(body.soldKg) || 0,
       grossRevenueVnd:
         body.grossRevenueVnd !== undefined ? Number(body.grossRevenueVnd) || 0 : undefined,
+      marketDeltaVnd:
+        body.marketDeltaVnd !== undefined ? Number(body.marketDeltaVnd) || 0 : undefined,
+      goldenBonusVnd:
+        body.goldenBonusVnd !== undefined ? Number(body.goldenBonusVnd) || 0 : undefined,
       maintenanceFeeVnd:
         body.maintenanceFeeVnd !== undefined ? Number(body.maintenanceFeeVnd) || 0 : undefined,
       maintenanceFeeRate:

@@ -3,6 +3,8 @@ import type {
   EconomyTelemetry,
   FishSpeciesId,
   GameAlertEvent,
+  MarketEventPhase,
+  MarketEventTelemetry,
   PriceTrend,
   SpeciesMarketQuote,
 } from '../../types/environment';
@@ -36,7 +38,10 @@ export const SEA_REFUEL_FULL_LITERS = 80;
 export const SEA_REFUEL_FALLBACK_LITERS = 50;
 export const RESCUE_EMERGENCY_FUEL_LITERS = 40;
 
-const MARKET_REFRESH_REAL_SECONDS = 240; // Every 4 real minutes OR every in-game 06:00 morning
+const MARKET_FIRST_NORMAL_SEC = 28; // First Phase 1 alert appears smoothly after 28s
+const MARKET_NORMAL_COOLDOWN_SEC = 60; // 60s calm baseline between surge cycles
+const MARKET_PRE_ANNOUNCE_SEC = 60; // Phase 1: 60s pre-warning over VHF & HUD
+const MARKET_SURGE_DURATION_SEC = 180; // Phase 2: 3-minute active surge (+35..+55% / -15..-20%)
 const SOLID_DAMAGE_THRESHOLD_MS = 2.2; // Gentle docking bumps (< 2.2 m/s) deal 0 damage
 const SOLID_DAMAGE_COOLDOWN_SEC = 0.65;
 const HULL_SLOWDOWN_THRESHOLD_PCT = 35;
@@ -66,6 +71,8 @@ export interface EconomyStepResult {
 
 export interface FishSaleSettlement {
   grossRevenueVnd: number;
+  marketDeltaVnd: number;
+  goldenBonusVnd: number;
   maintenanceFeeVnd: number;
   maintenanceFeeRate: number;
   netRevenueVnd: number;
@@ -96,14 +103,24 @@ export class EconomyResourceSystem {
   private freshnessPct = 100;
 
   private hullPct = 100;
+  private hullDurabilityMult = 1.0;
+  private stormDamageMult = 1.0;
   private hullRepairCostMult = 1.0;
   private portMaintenanceFeeRate = 0;
-  private totalCoreUpgradeLevel = 3;
+  private totalCoreUpgradeLevel = 5;
   private averageShipLevel = 1.0;
   private impactDamageCooldown = 0;
 
   private marketQuotes: Record<FishSpeciesId, SpeciesMarketQuote>;
-  private secondsSinceMarketRefresh = 0;
+  private marketEventPhase: MarketEventPhase = 'NORMAL';
+  private marketEventRemainingSec = MARKET_FIRST_NORMAL_SEC;
+  private marketEventSeq = 0;
+  private lastSurgeSpeciesId: FishSpeciesId | null = null;
+  private activeSurgeSpeciesId: FishSpeciesId | null = null;
+  private activeSurgeBonusPct = 0;
+  private activeGlutSpeciesId: FishSpeciesId | null = null;
+  private activeGlutDiscountPct = 0;
+  private onMarketVhfAnnouncement?: (text: string) => void;
   private prevTimeOfDayHours: number | null = null;
 
   // One-shot alert state guards so alerts don't spam every frame
@@ -123,9 +140,13 @@ export class EconomyResourceSystem {
     triggerHullFailureRescue: false,
   };
 
-  constructor(initialTimeOfDayHours: number) {
+  constructor(
+    initialTimeOfDayHours: number,
+    onMarketVhfAnnouncement?: (text: string) => void,
+  ) {
     this.prevTimeOfDayHours = initialTimeOfDayHours;
-    this.marketQuotes = this.generateMarketQuotes(false);
+    this.onMarketVhfAnnouncement = onMarketVhfAnnouncement;
+    this.marketQuotes = this.generateBaselineQuotes();
   }
 
   private emitAlert(severity: GameAlertEvent['severity'], message: string): void {
@@ -136,15 +157,16 @@ export class EconomyResourceSystem {
     };
   }
 
-  private generateMarketQuotes(announce: boolean): Record<FishSpeciesId, SpeciesMarketQuote> {
+  /** Generates calm baseline market prices (0.90x..1.10x) between 2-phase Surge cycles. */
+  private generateBaselineQuotes(): Record<FishSpeciesId, SpeciesMarketQuote> {
     const next = {} as Record<FishSpeciesId, SpeciesMarketQuote>;
     for (const sp of SPECIES_ORDER) {
       const base = BASE_MARKET_PRICES_VND[sp];
-      const mult = 0.8 + Math.random() * 0.5; // [0.80, 1.30]
+      const mult = Number((0.92 + Math.random() * 0.16).toFixed(2)); // [0.92, 1.08]
       const current = Math.round((base * mult) / 1000) * 1000;
       let trend: PriceTrend = 'stable';
-      if (mult >= 1.09) trend = 'high';
-      else if (mult <= 0.91) trend = 'low';
+      if (mult >= 1.06) trend = 'high';
+      else if (mult <= 0.94) trend = 'low';
 
       next[sp] = {
         speciesId: sp,
@@ -154,11 +176,94 @@ export class EconomyResourceSystem {
         trend,
       };
     }
-
-    if (announce) {
-      this.emitAlert('info', 'Chợ cá Quỳnh Lập vừa cập nhật bảng giá thu mua mới!');
-    }
     return next;
+  }
+
+  /** Phase 1 (60s Pre-Warning): rotates species without repeating twice in a row & broadcasts over VHF. */
+  private startMarketPreAnnouncement(): void {
+    const surgePool = SPECIES_ORDER.filter((sp) => sp !== this.lastSurgeSpeciesId);
+    const surgeSp = surgePool[Math.floor(Math.random() * surgePool.length)];
+    const glutPool = SPECIES_ORDER.filter((sp) => sp !== surgeSp);
+    const glutSp = glutPool[Math.floor(Math.random() * glutPool.length)];
+
+    this.activeSurgeSpeciesId = surgeSp;
+    this.lastSurgeSpeciesId = surgeSp;
+    this.activeSurgeBonusPct = 35 + Math.floor(Math.random() * 21); // +35% .. +55%
+    this.activeGlutSpeciesId = glutSp;
+    this.activeGlutDiscountPct = 15 + Math.floor(Math.random() * 6); // -15% .. -20%
+    this.marketEventPhase = 'ANNOUNCED';
+    this.marketEventRemainingSec = MARKET_PRE_ANNOUNCE_SEC;
+    this.marketEventSeq += 1;
+
+    const vhfMsg = `📢 Cảng cá Quỳnh Lập: 1 phút nữa thương lái gom mạnh ${SPECIES_LABELS[surgeSp]} (+${this.activeSurgeBonusPct}%), anh em chuẩn bị ra bãi!`;
+    this.emitAlert('info', vhfMsg);
+    this.onMarketVhfAnnouncement?.(vhfMsg);
+  }
+
+  /** Phase 2 (3m Active Surge): raises target species +35..+55% & discounts oversupplied species -15..-20%. */
+  private activateMarketSurge(): void {
+    const surgeSp = this.activeSurgeSpeciesId ?? 'ca_nuc';
+    const glutSp = this.activeGlutSpeciesId ?? 'ca_com';
+    const surgeMult = THREE.MathUtils.clamp(1 + this.activeSurgeBonusPct / 100, 1.35, 1.55);
+    const glutMult = THREE.MathUtils.clamp(1 - this.activeGlutDiscountPct / 100, 0.8, 0.85);
+
+    const next = {} as Record<FishSpeciesId, SpeciesMarketQuote>;
+    for (const sp of SPECIES_ORDER) {
+      const base = BASE_MARKET_PRICES_VND[sp];
+      let mult = Number((0.96 + Math.random() * 0.08).toFixed(2));
+      let trend: PriceTrend = 'stable';
+      if (sp === surgeSp) {
+        mult = Number(surgeMult.toFixed(2));
+        trend = 'high';
+      } else if (sp === glutSp) {
+        mult = Number(glutMult.toFixed(2));
+        trend = 'low';
+      }
+      const current = Math.round((base * mult) / 1000) * 1000;
+      next[sp] = {
+        speciesId: sp,
+        basePriceVnd: base,
+        currentPriceVnd: current,
+        multiplier: mult,
+        trend,
+      };
+    }
+
+    this.marketQuotes = next;
+    this.marketEventPhase = 'SURGE';
+    this.marketEventRemainingSec = MARKET_SURGE_DURATION_SEC;
+    this.marketEventSeq += 1;
+
+    const msg = `🔥 Sốt giá 3 phút tại Chợ cá Quỳnh Lập: ${SPECIES_LABELS[surgeSp]} +${this.activeSurgeBonusPct}% · ${SPECIES_LABELS[glutSp]} -${this.activeGlutDiscountPct}%!`;
+    this.emitAlert('success', msg);
+    this.onMarketVhfAnnouncement?.(msg);
+  }
+
+  /** Reverts prices to calm baseline once the 3-minute surge window closes. */
+  private endMarketSurge(): void {
+    this.marketQuotes = this.generateBaselineQuotes();
+    this.marketEventPhase = 'NORMAL';
+    this.marketEventRemainingSec = MARKET_NORMAL_COOLDOWN_SEC;
+    this.activeSurgeSpeciesId = null;
+    this.activeSurgeBonusPct = 0;
+    this.activeGlutSpeciesId = null;
+    this.activeGlutDiscountPct = 0;
+    this.marketEventSeq += 1;
+    this.emitAlert('info', 'Chợ cá Quỳnh Lập đã hết đợt sốt giá, bảng giá trở về mức ổn định.');
+  }
+
+  public getMarketEventTelemetry(): MarketEventTelemetry {
+    return {
+      phase: this.marketEventPhase,
+      surgeSpeciesId: this.activeSurgeSpeciesId,
+      surgeSpeciesName: this.activeSurgeSpeciesId ? SPECIES_LABELS[this.activeSurgeSpeciesId] : '',
+      surgeBonusPct: this.activeSurgeBonusPct,
+      glutSpeciesId: this.activeGlutSpeciesId,
+      glutSpeciesName: this.activeGlutSpeciesId ? SPECIES_LABELS[this.activeGlutSpeciesId] : '',
+      glutDiscountPct: this.activeGlutDiscountPct,
+      remainingSeconds: Math.max(0, Math.ceil(this.marketEventRemainingSec)),
+      eventSeq: this.marketEventSeq,
+    };
   }
 
   /**
@@ -202,8 +307,7 @@ export class EconomyResourceSystem {
       this.impactDamageCooldown = Math.max(0, this.impactDamageCooldown - dt);
     }
 
-    // 1. Dynamic Market Price Refresh (every in-game 06:00 morning OR every 4 real minutes)
-    this.secondsSinceMarketRefresh += dt;
+    // 1. 2-Phase Dynamic Market Price Cycle (NORMAL -> 60s ANNOUNCED -> 3m SURGE -> NORMAL)
     let crossedMorning6AM = false;
     if (this.prevTimeOfDayHours !== null && !input.timePaused) {
       const prevH = this.prevTimeOfDayHours;
@@ -216,9 +320,13 @@ export class EconomyResourceSystem {
     }
     this.prevTimeOfDayHours = input.timeOfDayHours;
 
-    if (crossedMorning6AM || this.secondsSinceMarketRefresh >= MARKET_REFRESH_REAL_SECONDS) {
-      this.secondsSinceMarketRefresh = 0;
-      this.marketQuotes = this.generateMarketQuotes(true);
+    this.marketEventRemainingSec -= dt;
+    if (this.marketEventPhase === 'NORMAL' && (this.marketEventRemainingSec <= 0 || crossedMorning6AM)) {
+      this.startMarketPreAnnouncement();
+    } else if (this.marketEventPhase === 'ANNOUNCED' && this.marketEventRemainingSec <= 0) {
+      this.activateMarketSurge();
+    } else if (this.marketEventPhase === 'SURGE' && this.marketEventRemainingSec <= 0) {
+      this.endMarketSurge();
     }
 
     // 2. Diesel Fuel Consumption (paused while moored at Port pier or during active Rescue)
@@ -311,6 +419,7 @@ export class EconomyResourceSystem {
     }
 
     // 4. Hull Integrity: Hard Solid Impacts (> 2.2 m/s) + Full-Throttle Storm Wear
+    // Reinforced Hull scales max durability (+18%/level) and Lv3+ cuts storm/rough-sea damage by -40%+!
     if (
       !input.isDocked &&
       !input.isBeingRescued &&
@@ -318,8 +427,10 @@ export class EconomyResourceSystem {
       this.impactDamageCooldown <= 0
     ) {
       this.impactDamageCooldown = SOLID_DAMAGE_COOLDOWN_SEC;
-      // Gentle docking (< 2.2 m/s) = 0%; hard ram (4..6 m/s) = ~7%..14%
-      const dmg = THREE.MathUtils.clamp((input.solidImpactSpeed - 2.0) * 3.4, 2.5, 16.0);
+      // Gentle docking (< 2.2 m/s) = 0%; scaled down cleanly by hullDurabilityMult & rough-sea armor
+      const rawDmg = THREE.MathUtils.clamp((input.solidImpactSpeed - 2.0) * 3.4, 2.5, 16.0);
+      const roughArmor = input.waveIntensity >= 1.25 ? this.stormDamageMult : 1.0;
+      const dmg = Math.max(1.0, (rawDmg / this.hullDurabilityMult) * roughArmor);
       this.hullPct = Math.max(0, this.hullPct - dmg);
       const roundedDmg = Math.round(dmg);
       this.emitAlert(
@@ -335,7 +446,8 @@ export class EconomyResourceSystem {
       input.throttle >= 0.95 &&
       Math.abs(input.speedMs) > 3.2
     ) {
-      this.hullPct = Math.max(0, this.hullPct - 0.45 * dt);
+      const stormWear = (0.45 * this.stormDamageMult) / this.hullDurabilityMult;
+      this.hullPct = Math.max(0, this.hullPct - stormWear * dt);
     }
 
     if (this.hullPct < HULL_SLOWDOWN_THRESHOLD_PCT && this.hullPct > 0 && !this.lowHullWarned) {
@@ -473,22 +585,36 @@ export class EconomyResourceSystem {
     return Math.round(REPAIR_PRICE_PER_PCT * this.hullRepairCostMult);
   }
 
-  /** Sells a single species quantity from the Fish Hold and credits net VND (after 4% dock/engine fee if total levels > 3). */
+  /** Sells a single species quantity from the Fish Hold (with Market Delta + Golden x1.8 + 4% fee). */
   public creditFishSale(
     speciesId: FishSpeciesId,
     soldKg: number,
     remainingHoldKg: number,
+    goldenKg = 0,
   ): FishSaleSettlement {
     if (soldKg <= 0) {
       return {
         grossRevenueVnd: 0,
+        marketDeltaVnd: 0,
+        goldenBonusVnd: 0,
         maintenanceFeeVnd: 0,
         maintenanceFeeRate: this.portMaintenanceFeeRate,
         netRevenueVnd: 0,
       };
     }
-    const unitPrice = this.getEffectiveUnitPrice(speciesId);
-    const grossRevenueVnd = Math.round(soldKg * unitPrice);
+    const quote = this.marketQuotes[speciesId];
+    const freshMult = this.getFreshnessPriceMultiplier();
+    const baseUnitPrice = Math.round(quote.basePriceVnd * freshMult);
+    const marketUnitPrice = Math.round(quote.currentPriceVnd * freshMult);
+    const clampedGoldenKg = Math.min(soldKg, Math.max(0, Math.round(goldenKg)));
+
+    const baseSubtotal = Math.round(soldKg * baseUnitPrice);
+    const marketSubtotal = Math.round(soldKg * marketUnitPrice);
+    const marketDeltaVnd = marketSubtotal - baseSubtotal;
+    // Golden School catches sell at 1.8x market price (+0.8x extra bonus)
+    const goldenBonusVnd = Math.round(clampedGoldenKg * marketUnitPrice * 0.8);
+    const grossRevenueVnd = marketSubtotal + goldenBonusVnd;
+
     const maintenanceFeeVnd =
       this.portMaintenanceFeeRate > 0 ? Math.round(grossRevenueVnd * this.portMaintenanceFeeRate) : 0;
     const netRevenueVnd = Math.max(0, grossRevenueVnd - maintenanceFeeVnd);
@@ -497,54 +623,80 @@ export class EconomyResourceSystem {
     if (remainingHoldKg <= 0) {
       this.freshnessPct = 100;
     }
+    const goldenNote =
+      goldenBonusVnd > 0 ? ` · ✨ Hoàng Kim +${formatVndShort(goldenBonusVnd)}` : '';
     const feeNote =
-      maintenanceFeeVnd > 0 ? ` (đã trừ phí bến bãi 4%: -${formatVndShort(maintenanceFeeVnd)})` : '';
+      maintenanceFeeVnd > 0 ? ` (phí bến bãi 4%: -${formatVndShort(maintenanceFeeVnd)})` : '';
     this.emitAlert(
       'success',
-      `Đã bán ${soldKg.toLocaleString('vi-VN')} kg ${SPECIES_LABELS[speciesId]} thu về +${formatVndShort(netRevenueVnd)}${feeNote}!`,
+      `Đã bán ${soldKg.toLocaleString('vi-VN')} kg ${SPECIES_LABELS[speciesId]} thu về +${formatVndShort(netRevenueVnd)}${goldenNote}${feeNote}!`,
     );
     return {
       grossRevenueVnd,
+      marketDeltaVnd,
+      goldenBonusVnd,
       maintenanceFeeVnd,
       maintenanceFeeRate: this.portMaintenanceFeeRate,
       netRevenueVnd,
     };
   }
 
-  /** Sells the entire Fish Hold and credits net VND (after 4% dock/engine fee if total levels > 3). */
-  public creditSellAllFish(soldBySpecies: Record<FishSpeciesId, number>): FishSaleSettlement {
+  /** Sells the entire Fish Hold and credits net VND (Market Delta + Golden x1.8 + 4% fee). */
+  public creditSellAllFish(
+    soldBySpecies: Record<FishSpeciesId, number>,
+    goldenBySpecies?: Record<FishSpeciesId, number>,
+  ): FishSaleSettlement {
     let totalKg = 0;
-    let grossRevenueVnd = 0;
+    let baseTotal = 0;
+    let marketTotal = 0;
+    let goldenBonusVnd = 0;
+    const freshMult = this.getFreshnessPriceMultiplier();
+
     for (const sp of SPECIES_ORDER) {
       const kg = soldBySpecies[sp];
       if (kg > 0) {
+        const quote = this.marketQuotes[sp];
+        const baseUnit = Math.round(quote.basePriceVnd * freshMult);
+        const marketUnit = Math.round(quote.currentPriceVnd * freshMult);
+        const gKg = Math.min(kg, Math.max(0, Math.round(goldenBySpecies?.[sp] ?? 0)));
+
         totalKg += kg;
-        grossRevenueVnd += Math.round(kg * this.getEffectiveUnitPrice(sp));
+        baseTotal += Math.round(kg * baseUnit);
+        marketTotal += Math.round(kg * marketUnit);
+        goldenBonusVnd += Math.round(gKg * marketUnit * 0.8);
       }
     }
     if (totalKg <= 0) {
       return {
         grossRevenueVnd: 0,
+        marketDeltaVnd: 0,
+        goldenBonusVnd: 0,
         maintenanceFeeVnd: 0,
         maintenanceFeeRate: this.portMaintenanceFeeRate,
         netRevenueVnd: 0,
       };
     }
 
+    const marketDeltaVnd = marketTotal - baseTotal;
+    const grossRevenueVnd = marketTotal + goldenBonusVnd;
     const maintenanceFeeVnd =
       this.portMaintenanceFeeRate > 0 ? Math.round(grossRevenueVnd * this.portMaintenanceFeeRate) : 0;
     const netRevenueVnd = Math.max(0, grossRevenueVnd - maintenanceFeeVnd);
 
     this.moneyVnd += netRevenueVnd;
     this.freshnessPct = 100;
+    const goldenNote =
+      goldenBonusVnd > 0 ? ` · ✨ Hoàng Kim +${formatVndShort(goldenBonusVnd)}` : '';
     const feeNote =
       maintenanceFeeVnd > 0 ? ` (phí bến bãi 4%: -${formatVndShort(maintenanceFeeVnd)})` : '';
     this.emitAlert(
       'success',
-      `Chốt đơn toàn bộ ${totalKg.toLocaleString('vi-VN')} kg cá — Thực nhận +${formatVndShort(netRevenueVnd)}${feeNote}!`,
+      `Chốt đơn toàn bộ ${totalKg.toLocaleString('vi-VN')} kg cá — Thực nhận +${formatVndShort(netRevenueVnd)}${goldenNote}${feeNote}!`,
     );
     return {
       grossRevenueVnd,
+      marketDeltaVnd,
+      goldenBonusVnd,
       maintenanceFeeVnd,
       maintenanceFeeRate: this.portMaintenanceFeeRate,
       netRevenueVnd,
@@ -624,7 +776,7 @@ export class EconomyResourceSystem {
     this.emitAlert('success', `🎁 Đã nhận thưởng "${label}": +${formatVndShort(clean)}!`);
   }
 
-  /** Applies tank capacities, freshness efficiency & anti-inflation multipliers from UpgradeSystem. */
+  /** Applies tank capacities, freshness efficiency, hull armor & anti-inflation multipliers from UpgradeSystem. */
   public applyUpgrades(
     maxFuelLiters: number,
     maxIceKg: number,
@@ -634,8 +786,10 @@ export class EconomyResourceSystem {
     chilledFreshnessFloor = 82,
     hullRepairCostMult = 1.0,
     portMaintenanceFeeRate = 0,
-    totalCoreUpgradeLevel = 3,
+    totalCoreUpgradeLevel = 5,
     averageShipLevel = 1.0,
+    hullDurabilityMult = 1.0,
+    stormDamageMult = 1.0,
   ): void {
     this.maxFuelLiters = Math.max(100, maxFuelLiters);
     this.maxIceKg = Math.max(100, maxIceKg);
@@ -645,8 +799,10 @@ export class EconomyResourceSystem {
     this.chilledFreshnessFloor = THREE.MathUtils.clamp(chilledFreshnessFloor, 80, 96);
     this.hullRepairCostMult = THREE.MathUtils.clamp(hullRepairCostMult, 1.0, 2.5);
     this.portMaintenanceFeeRate = THREE.MathUtils.clamp(portMaintenanceFeeRate, 0, 0.2);
-    this.totalCoreUpgradeLevel = Math.max(3, Math.round(totalCoreUpgradeLevel));
+    this.totalCoreUpgradeLevel = Math.max(5, Math.round(totalCoreUpgradeLevel));
     this.averageShipLevel = THREE.MathUtils.clamp(averageShipLevel, 1.0, 5.0);
+    this.hullDurabilityMult = THREE.MathUtils.clamp(hullDurabilityMult, 1.0, 2.5);
+    this.stormDamageMult = THREE.MathUtils.clamp(stormDamageMult, 0.35, 1.0);
     this.fuelLiters = Math.min(this.fuelLiters, this.maxFuelLiters);
     this.iceKg = Math.min(this.iceKg, this.maxIceKg);
   }
@@ -711,14 +867,21 @@ export class EconomyResourceSystem {
     this.chilledFreshnessFloor = 82;
     this.freshnessPct = 100;
     this.hullPct = 100;
+    this.hullDurabilityMult = 1.0;
+    this.stormDamageMult = 1.0;
     this.hullRepairCostMult = 1.0;
     this.portMaintenanceFeeRate = 0;
-    this.totalCoreUpgradeLevel = 3;
+    this.totalCoreUpgradeLevel = 5;
     this.averageShipLevel = 1.0;
     this.impactDamageCooldown = 0;
-    this.secondsSinceMarketRefresh = 0;
+    this.marketEventPhase = 'NORMAL';
+    this.marketEventRemainingSec = MARKET_FIRST_NORMAL_SEC;
+    this.activeSurgeSpeciesId = null;
+    this.activeSurgeBonusPct = 0;
+    this.activeGlutSpeciesId = null;
+    this.activeGlutDiscountPct = 0;
     this.prevTimeOfDayHours = timeOfDayHours;
-    this.marketQuotes = this.generateMarketQuotes(false);
+    this.marketQuotes = this.generateBaselineQuotes();
     this.lowFuelWarned = false;
     this.fuelEmptyWarned = false;
     this.lowIceWarned = false;
@@ -744,6 +907,7 @@ export class EconomyResourceSystem {
       freshnessPct: this.freshnessPct,
       freshnessPriceMultiplier: this.getFreshnessPriceMultiplier(),
       hullPct: this.hullPct,
+      hullMaxDurability: Math.round(100 * this.hullDurabilityMult),
       hullDamagedSlowdown: this.hullPct < HULL_SLOWDOWN_THRESHOLD_PCT,
       marketQuotes: {
         ca_com: { ...this.marketQuotes.ca_com },
@@ -751,6 +915,7 @@ export class EconomyResourceSystem {
         ca_trich: { ...this.marketQuotes.ca_trich },
         ca_ngu: { ...this.marketQuotes.ca_ngu },
       },
+      marketEvent: this.getMarketEventTelemetry(),
       fuelPricePerLiter: FUEL_PRICE_PER_LITER,
       icePricePerKg: ICE_PRICE_PER_KG,
       repairPricePerPct: this.getEffectiveRepairPricePerPct(),

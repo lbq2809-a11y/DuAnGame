@@ -8,15 +8,22 @@ import type {
 
 const MS_TO_KNOTS = 1.943844;
 
-export const CORE_UPGRADE_ORDER: readonly CoreUpgradeCategoryId[] = ['engine', 'hold', 'sonar'];
-export const AUX_UPGRADE_ORDER: readonly UpgradeCategoryId[] = ['lights', 'net'];
+export const CORE_UPGRADE_ORDER: readonly CoreUpgradeCategoryId[] = [
+  'engine',
+  'hold',
+  'sonar',
+  'hull',
+  'net',
+];
+export const AUX_UPGRADE_ORDER: readonly UpgradeCategoryId[] = ['lights'];
 
 export const UPGRADE_ORDER: readonly UpgradeCategoryId[] = [
   'engine',
   'hold',
   'sonar',
-  'lights',
+  'hull',
   'net',
+  'lights',
 ];
 
 /** Canonical 5-tier Shipyard pricing (Lv1->2: 2M, Lv2->3: 3.5M, Lv3->4: 6M, Lv4->5: 10M) */
@@ -32,8 +39,9 @@ export const DEFAULT_UPGRADE_LEVELS: UpgradeLevels = {
   engine: 1,
   hold: 1,
   sonar: 1,
-  lights: 1,
+  hull: 1,
   net: 1,
+  lights: 1,
   sonarFuel: 1,
 };
 
@@ -64,6 +72,29 @@ interface SonarTier {
   deepOffshoreDetect: boolean;
 }
 
+interface HullTier {
+  costVnd: number;
+  /** Effective max durability multiplier (+18%/level -> 100, 118, 136, 154, 172) */
+  durabilityMult: number;
+  /** Damage multiplier in storms / rough seas (Lv3+ cuts storm & rough-sea hull damage by -40%+) */
+  stormDamageMult: number;
+  /** Roll/pitch storm stabilization damping factor [0..0.52] unlocked from Lv3+ */
+  stormStabilizer: number;
+}
+
+interface NetTier {
+  costVnd: number;
+  maxMeters: number;
+  /** Winch haul duration (-10%/level from base 5.5s -> 5.50, 4.95, 4.40, 3.85, 3.30s) */
+  haulDurationSec: number;
+  /** Catch yield multiplier (+14%/level -> 1.00, 1.14, 1.28, 1.42, 1.56x) */
+  yieldMult: number;
+  /** Retention bonus added to capture probability */
+  retentionBonus: number;
+  /** Rough-wave fish slippage reduction [0..0.92] unlocked from Lv3+ */
+  waveSlippageProtection: number;
+}
+
 interface LightsTier {
   costVnd: number;
   oceanRadius: number;
@@ -71,13 +102,6 @@ interface LightsTier {
   gatherSpeedMult: number;
   intensityMult: number;
   coolColorBlend: number;
-}
-
-interface NetTier {
-  costVnd: number;
-  maxMeters: number;
-  haulDurationSec: number;
-  retentionBonus: number;
 }
 
 /**
@@ -106,9 +130,9 @@ const HOLD_TIERS: readonly HoldTier[] = [
 
 /**
  * 3) Radar Sonar (Lv 1 -> 5): +18% scan radius / level (200m -> 344m).
- *    - Lv 2+: Roof rotating radar dish mounts on wheelhouse
- *    - Lv 3+: High-value fish (Cá ngừ con, etc.) render in distinct Gold/Orange on SonarHUD
- *    - Lv 5 : Unlocks Deep Offshore pelagic fish schools beyond normal radar layers
+ *    - Lv 2+: Roof radar & Golden School off-radar edge pointer arrow
+ *    - Lv 3+: High-value fish (Cá ngừ con...) render in distinct Gold/Orange on SonarHUD
+ *    - Lv 5 : Unlocks Deep Offshore pelagic fish schools
  */
 const SONAR_TIERS: readonly SonarTier[] = [
   { costVnd: 0, sonarRangeMeters: 200, maxFuelLiters: 300, showRoofRadar: false, highValueHighlight: false, deepOffshoreDetect: false },
@@ -118,18 +142,35 @@ const SONAR_TIERS: readonly SonarTier[] = [
   { costVnd: 10_000_000, sonarRangeMeters: 344, maxFuelLiters: 880, showRoofRadar: true, highValueHighlight: true, deepOffshoreDetect: true },
 ];
 
+/**
+ * 4) Vỏ tàu gia cố (Lv 1 -> 5): +18% max durability / level.
+ *    - Lv 3+: Unlocks -40% storm/heavy-sea hull damage reduction & anti-roll storm stabilization.
+ */
+const HULL_TIERS: readonly HullTier[] = [
+  { costVnd: 0, durabilityMult: 1.0, stormDamageMult: 1.0, stormStabilizer: 0.0 },
+  { costVnd: 2_000_000, durabilityMult: 1.18, stormDamageMult: 0.92, stormStabilizer: 0.12 },
+  { costVnd: 3_500_000, durabilityMult: 1.36, stormDamageMult: 0.6, stormStabilizer: 0.36 },
+  { costVnd: 6_000_000, durabilityMult: 1.54, stormDamageMult: 0.54, stormStabilizer: 0.44 },
+  { costVnd: 10_000_000, durabilityMult: 1.72, stormDamageMult: 0.48, stormStabilizer: 0.52 },
+];
+
+/**
+ * 5) Lưới & Tời thủy lực (Lv 1 -> 5): -10% haul duration / level, +14% catch yield / level.
+ *    - Lv 3+: Heavily reduces rough-wave fish slippage when hauling in stormy swells.
+ */
+const NET_TIERS: readonly NetTier[] = [
+  { costVnd: 0, maxMeters: 240, haulDurationSec: 5.5, yieldMult: 1.0, retentionBonus: 0.0, waveSlippageProtection: 0.0 },
+  { costVnd: 2_000_000, maxMeters: 290, haulDurationSec: 4.95, yieldMult: 1.14, retentionBonus: 0.03, waveSlippageProtection: 0.15 },
+  { costVnd: 3_500_000, maxMeters: 345, haulDurationSec: 4.4, yieldMult: 1.28, retentionBonus: 0.07, waveSlippageProtection: 0.68 },
+  { costVnd: 6_000_000, maxMeters: 405, haulDurationSec: 3.85, yieldMult: 1.42, retentionBonus: 0.11, waveSlippageProtection: 0.82 },
+  { costVnd: 10_000_000, maxMeters: 470, haulDurationSec: 3.3, yieldMult: 1.56, retentionBonus: 0.15, waveSlippageProtection: 0.92 },
+];
+
 const LIGHTS_TIERS: readonly LightsTier[] = [
   { costVnd: 0, oceanRadius: 55, fishPullRadius: 85, gatherSpeedMult: 1.0, intensityMult: 1.0, coolColorBlend: 0.0 },
   { costVnd: 4_000_000, oceanRadius: 70, fishPullRadius: 115, gatherSpeedMult: 1.25, intensityMult: 1.12, coolColorBlend: 0.15 },
   { costVnd: 11_500_000, oceanRadius: 85, fishPullRadius: 145, gatherSpeedMult: 1.52, intensityMult: 1.28, coolColorBlend: 0.45 },
   { costVnd: 26_000_000, oceanRadius: 105, fishPullRadius: 180, gatherSpeedMult: 1.8, intensityMult: 1.45, coolColorBlend: 0.78 },
-];
-
-const NET_TIERS: readonly NetTier[] = [
-  { costVnd: 0, maxMeters: 240, haulDurationSec: 5.5, retentionBonus: 0.0 },
-  { costVnd: 5_000_000, maxMeters: 310, haulDurationSec: 4.5, retentionBonus: 0.05 },
-  { costVnd: 14_000_000, maxMeters: 390, haulDurationSec: 3.6, retentionBonus: 0.1 },
-  { costVnd: 32_000_000, maxMeters: 480, haulDurationSec: 2.8, retentionBonus: 0.15 },
 ];
 
 export interface ResolvedUpgradeStats {
@@ -155,6 +196,19 @@ export interface ResolvedUpgradeStats {
   highValueHighlight: boolean;
   deepOffshoreDetect: boolean;
 
+  hullLevel: UpgradeLevel;
+  hullDurabilityMult: number;
+  hullMaxDurability: number;
+  stormDamageMult: number;
+  stormStabilizer: number;
+
+  netLevel: UpgradeLevel;
+  maxNetMeters: number;
+  haulDurationSec: number;
+  catchYieldMult: number;
+  catchRetentionBonus: number;
+  waveSlippageProtection: number;
+
   lightsLevel: UpgradeLevel;
   oceanLightRadius: number;
   fishPullRadius: number;
@@ -162,12 +216,7 @@ export interface ResolvedUpgradeStats {
   lightIntensityMult: number;
   lightCoolColorBlend: number;
 
-  netLevel: UpgradeLevel;
-  maxNetMeters: number;
-  haulDurationSec: number;
-  catchRetentionBonus: number;
-
-  /** Anti-inflation economy balance outputs */
+  /** Anti-inflation economy balance outputs across all 5 core shipyard categories */
   totalCoreUpgradeLevel: number;
   averageShipLevel: number;
   hullRepairCostMult: number;
@@ -188,10 +237,10 @@ function formatKnots(ms: number): string {
 }
 
 /**
- * Shipyard Vessel Upgrade Progression Manager (Stage 1 Rebalance):
- *   - 3 Core Shipyard Upgrades × 5 tiers (Lv 1 -> Lv 5: Động cơ, Hầm lạnh, Radar Sonar)
- *   - Anti-inflation sinks: +15% hull repair cost per average ship level & 4% port/engine fee when total core levels > 3
- *   - Full backward compatibility for legacy `lights`, `net`, and `sonarFuel` fields in existing saves.
+ * Shipyard Vessel Upgrade Progression Manager (Stage 2 Complete):
+ *   - 5 Core Shipyard Upgrades × 5 tiers (Lv 1 -> Lv 5): Động cơ, Hầm lạnh, Radar Sonar, Vỏ gia cố, Lưới thủy lực
+ *   - Anti-inflation sinks: +15% hull repair cost per average 5-stat ship level & 4% port/engine fee when total 5 core levels > 5
+ *   - Full backward compatibility for legacy `lights` & `sonarFuel` fields in existing saves.
  */
 export class UpgradeSystem {
   private levels: UpgradeLevels = { ...DEFAULT_UPGRADE_LEVELS };
@@ -206,8 +255,9 @@ export class UpgradeSystem {
       engine: clampUpgradeLevel(next.engine ?? 1, 5),
       hold: clampUpgradeLevel(next.hold ?? 1, 5),
       sonar: resolvedSonar,
+      hull: clampUpgradeLevel(next.hull ?? 1, 5),
+      net: clampUpgradeLevel(next.net ?? 1, 5),
       lights: clampUpgradeLevel(next.lights ?? 1, 4),
-      net: clampUpgradeLevel(next.net ?? 1, 4),
       sonarFuel: resolvedSonar,
     };
   }
@@ -217,7 +267,7 @@ export class UpgradeSystem {
   }
 
   public getMaxLevel(id: UpgradeCategoryId): 4 | 5 {
-    return id === 'lights' || id === 'net' ? 4 : 5;
+    return id === 'lights' ? 4 : 5;
   }
 
   public getLevel(id: UpgradeCategoryId): UpgradeLevel {
@@ -238,10 +288,12 @@ export class UpgradeSystem {
         return HOLD_TIERS[nextIdx].costVnd;
       case 'sonar':
         return SONAR_TIERS[nextIdx].costVnd;
-      case 'lights':
-        return LIGHTS_TIERS[nextIdx].costVnd;
+      case 'hull':
+        return HULL_TIERS[nextIdx].costVnd;
       case 'net':
         return NET_TIERS[nextIdx].costVnd;
+      case 'lights':
+        return LIGHTS_TIERS[nextIdx].costVnd;
     }
   }
 
@@ -254,10 +306,12 @@ export class UpgradeSystem {
       case 'sonar':
       case 'sonarFuel':
         return 'Radar Sonar';
+      case 'hull':
+        return 'Vỏ tàu gia cố';
+      case 'net':
+        return 'Lưới & Tời thủy lực';
       case 'lights':
         return 'Giàn đèn Cao áp';
-      case 'net':
-        return 'Lưới Vây & Tời Kéo';
     }
   }
 
@@ -279,15 +333,22 @@ export class UpgradeSystem {
     const e = ENGINE_TIERS[this.levels.engine - 1];
     const h = HOLD_TIERS[this.levels.hold - 1];
     const s = SONAR_TIERS[this.levels.sonar - 1];
+    const hu = HULL_TIERS[this.levels.hull - 1];
+    const n = NET_TIERS[this.levels.net - 1];
     const l = LIGHTS_TIERS[clampUpgradeLevel(this.levels.lights, 4) - 1];
-    const n = NET_TIERS[clampUpgradeLevel(this.levels.net, 4) - 1];
 
-    const totalCoreUpgradeLevel = this.levels.engine + this.levels.hold + this.levels.sonar;
-    const averageShipLevel = totalCoreUpgradeLevel / 3;
+    // 5 Core Shipyard upgrades sum: Lv1 starter = 5 -> exempt from 4% maintenance fee
+    const totalCoreUpgradeLevel =
+      this.levels.engine +
+      this.levels.hold +
+      this.levels.sonar +
+      this.levels.hull +
+      this.levels.net;
+    const averageShipLevel = totalCoreUpgradeLevel / 5;
     // +15% hull repair cost per average ship level above Level 1 starter
     const hullRepairCostMult = 1 + (averageShipLevel - 1) * 0.15;
-    // 4% port dock & engine maintenance fee once total core levels > 3 (free 0% for Level-1 starters)
-    const portMaintenanceFeeRate = totalCoreUpgradeLevel > 3 ? 0.04 : 0;
+    // 4% port dock & engine maintenance fee once total 5 core levels > 5 (free 0% for Lv1 starters)
+    const portMaintenanceFeeRate = totalCoreUpgradeLevel > 5 ? 0.04 : 0;
 
     return {
       engineLevel: this.levels.engine,
@@ -312,17 +373,25 @@ export class UpgradeSystem {
       highValueHighlight: s.highValueHighlight,
       deepOffshoreDetect: s.deepOffshoreDetect,
 
+      hullLevel: this.levels.hull,
+      hullDurabilityMult: hu.durabilityMult,
+      hullMaxDurability: Math.round(100 * hu.durabilityMult),
+      stormDamageMult: hu.stormDamageMult,
+      stormStabilizer: hu.stormStabilizer,
+
+      netLevel: this.levels.net,
+      maxNetMeters: n.maxMeters,
+      haulDurationSec: n.haulDurationSec,
+      catchYieldMult: n.yieldMult,
+      catchRetentionBonus: n.retentionBonus,
+      waveSlippageProtection: n.waveSlippageProtection,
+
       lightsLevel: clampUpgradeLevel(this.levels.lights, 4),
       oceanLightRadius: l.oceanRadius,
       fishPullRadius: l.fishPullRadius,
       gatherSpeedMult: l.gatherSpeedMult,
       lightIntensityMult: l.intensityMult,
       lightCoolColorBlend: l.coolColorBlend,
-
-      netLevel: clampUpgradeLevel(this.levels.net, 4),
-      maxNetMeters: n.maxMeters,
-      haulDurationSec: n.haulDurationSec,
-      catchRetentionBonus: n.retentionBonus,
 
       totalCoreUpgradeLevel,
       averageShipLevel,
@@ -417,7 +486,7 @@ export class UpgradeSystem {
           id: 'sonar',
           name: 'Radar Sonar',
           icon: '📡',
-          subtitle: 'Mở rộng bán kính quét (+18%/cấp), gắn radar xoay & phân loại đàn cá giá trị cao',
+          subtitle: 'Mở rộng bán kính quét (+18%/cấp), chỉ hướng Cá Hoàng Kim & phân loại cá quý',
           isCore: true,
           level,
           maxLevel: 5,
@@ -429,13 +498,86 @@ export class UpgradeSystem {
             : `Quét ${n.sonarRangeMeters}m · Bình dầu ${n.maxFuelLiters} L`,
           milestoneHints: [
             {
+              level: 2,
+              text: 'Cấp 2: Gắn Radar xoay & mũi tên vàng kim chỉ hướng Luồng Cá Hoàng Kim ngoài tầm',
+              unlocked: level >= 2,
+            },
+            {
               level: 3,
-              text: 'Cấp 3: Đàn cá giá trị cao (Cá ngừ...) hiện màu vàng/cam ★ tách biệt cá nhỏ trên Sonar',
+              text: 'Cấp 3: Đàn cá giá trị cao (Cá ngừ...) hiện màu vàng/cam ★ tách biệt cá nhỏ',
               unlocked: level >= 3,
             },
             {
               level: 5,
               text: 'Cấp 5: Mở khóa dò đàn cá tầng sâu ngoài khơi (biểu tượng SÂU vàng cam)',
+              unlocked: level >= 5,
+            },
+          ],
+        };
+      }
+      case 'hull': {
+        const c = HULL_TIERS[curIdx];
+        const n = HULL_TIERS[nextIdx];
+        const curDur = Math.round(100 * c.durabilityMult);
+        const nextDur = Math.round(100 * n.durabilityMult);
+        const curStormRes = Math.round((1 - c.stormDamageMult) * 100);
+        const nextStormRes = Math.round((1 - n.stormDamageMult) * 100);
+        return {
+          id: 'hull',
+          name: 'Vỏ tàu gia cố',
+          icon: '🛡️',
+          subtitle: 'Tăng độ bền vỏ tối đa (+18%/cấp), chống va đập & đầm tàu khi lao vào vùng biển động',
+          isCore: true,
+          level,
+          maxLevel: 5,
+          isMaxed,
+          nextCostVnd: isMaxed ? null : n.costVnd,
+          currentStatsText: `Độ bền ${curDur} · Kháng bão -${curStormRes}% sát thương`,
+          nextStatsText: isMaxed
+            ? null
+            : `Độ bền ${nextDur} · Kháng bão -${nextStormRes}% sát thương`,
+          milestoneHints: [
+            {
+              level: 3,
+              text: 'Cấp 3: Giảm mạnh -40% sát thương bão & giảm tròng trành sóng lớn — chủ động săn cá hiếm trong giông!',
+              unlocked: level >= 3,
+            },
+            {
+              level: 5,
+              text: 'Cấp 5: Vỏ bọc thép gỗ lim (độ bền 172, -52% sát thương bão & giữ tàu cực đầm)',
+              unlocked: level >= 5,
+            },
+          ],
+        };
+      }
+      case 'net': {
+        const c = NET_TIERS[curIdx];
+        const n = NET_TIERS[nextIdx];
+        const curYieldPct = Math.round((c.yieldMult - 1) * 100);
+        const nextYieldPct = Math.round((n.yieldMult - 1) * 100);
+        return {
+          id: 'net',
+          name: 'Lưới & Tời thủy lực',
+          icon: '🕸️',
+          subtitle: 'Rút ngắn thời gian kéo tời (-10%/cấp), tăng sản lượng mỗi mẻ (+14%/cấp) & mở rộng vòng vây',
+          isCore: true,
+          level,
+          maxLevel: 5,
+          isMaxed,
+          nextCostVnd: isMaxed ? null : n.costVnd,
+          currentStatsText: `Kéo ${c.haulDurationSec.toFixed(1)}s · Sản lượng +${curYieldPct}% · Dài ${c.maxMeters}m`,
+          nextStatsText: isMaxed
+            ? null
+            : `Kéo ${n.haulDurationSec.toFixed(1)}s · Sản lượng +${nextYieldPct}% · Dài ${n.maxMeters}m`,
+          milestoneHints: [
+            {
+              level: 3,
+              text: 'Cấp 3: Giềng chì thủy lực — giảm mạnh tỷ lệ tuột cá khi kéo lưới giữa sóng to!',
+              unlocked: level >= 3,
+            },
+            {
+              level: 5,
+              text: 'Cấp 5: Tời thủy lực 3.3s, +56% sản lượng mỗi mẻ & giữ lưới chắc 92% giữa bão',
               unlocked: level >= 5,
             },
           ],
@@ -458,26 +600,6 @@ export class UpgradeSystem {
           nextStatsText: isMaxed
             ? null
             : `Sáng ${n.oceanRadius}m · Hút cá ${n.fishPullRadius}m · Gom ${Math.round(n.gatherSpeedMult * 100)}%`,
-          milestoneHints: [],
-        };
-      }
-      case 'net': {
-        const c = NET_TIERS[curIdx];
-        const n = NET_TIERS[nextIdx];
-        return {
-          id: 'net',
-          name: 'Lưới Vây & Tời Kéo',
-          icon: '🕸️',
-          subtitle: 'Mở rộng vòng vây, rút ngắn thời gian kéo tời & giữ cá chặt hơn',
-          isCore: false,
-          level,
-          maxLevel: 4,
-          isMaxed,
-          nextCostVnd: isMaxed ? null : n.costVnd,
-          currentStatsText: `Dài ${c.maxMeters}m · Kéo ${c.haulDurationSec.toFixed(1)}s · Giữ +${Math.round(c.retentionBonus * 100)}%`,
-          nextStatsText: isMaxed
-            ? null
-            : `Dài ${n.maxMeters}m · Kéo ${n.haulDurationSec.toFixed(1)}s · Giữ +${Math.round(n.retentionBonus * 100)}%`,
           milestoneHints: [],
         };
       }

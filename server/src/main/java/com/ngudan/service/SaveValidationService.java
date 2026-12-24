@@ -22,8 +22,8 @@ public class SaveValidationService {
     public static final long INITIAL_MONEY_VND = 3_000_000L;
     private static final int MAX_SAVE_BYTES = 64 * 1024;
     private static final long MAX_REASONABLE_MONEY = 100_000_000_000L; // 100 billion VND sanity cap
-    private static final List<String> CORE_UPGRADE_KEYS = List.of("engine", "hold", "sonar");
-    private static final List<String> AUX_UPGRADE_KEYS = List.of("lights", "net");
+    private static final List<String> CORE_UPGRADE_KEYS = List.of("engine", "hold", "sonar", "hull", "net");
+    private static final List<String> AUX_UPGRADE_KEYS = List.of("lights");
 
     @Inject
     ObjectMapper objectMapper;
@@ -48,8 +48,9 @@ public class SaveValidationService {
         upgrades.put("engine", 1);
         upgrades.put("hold", 1);
         upgrades.put("sonar", 1);
-        upgrades.put("lights", 1);
+        upgrades.put("hull", 1);
         upgrades.put("net", 1);
+        upgrades.put("lights", 1);
         upgrades.put("sonarFuel", 1);
 
         ObjectNode cargo = root.putObject("cargo");
@@ -58,6 +59,11 @@ public class SaveValidationService {
         bySpeciesKg.put("ca_nuc", 0);
         bySpeciesKg.put("ca_trich", 0);
         bySpeciesKg.put("ca_ngu", 0);
+        ObjectNode goldenBySpeciesKg = cargo.putObject("goldenBySpeciesKg");
+        goldenBySpeciesKg.put("ca_com", 0);
+        goldenBySpeciesKg.put("ca_nuc", 0);
+        goldenBySpeciesKg.put("ca_trich", 0);
+        goldenBySpeciesKg.put("ca_ngu", 0);
         cargo.put("freshnessPct", 100);
 
         ObjectNode market = root.putObject("market");
@@ -165,7 +171,7 @@ public class SaveValidationService {
             }
         }
 
-        // 4. Optional cargo non-negative verification
+        // 4. Optional cargo & golden subset non-negative verification
         JsonNode cargo = root.get("cargo");
         if (cargo != null && cargo.isObject()) {
             JsonNode bySpecies = cargo.get("bySpeciesKg");
@@ -173,6 +179,14 @@ public class SaveValidationService {
                 bySpecies.fields().forEachRemaining(entry -> {
                     if (!entry.getValue().isNumber() || entry.getValue().asDouble() < 0.0) {
                         throw new IllegalArgumentException("Khối lượng cá trong hầm không được âm.");
+                    }
+                });
+            }
+            JsonNode goldenBySpecies = cargo.get("goldenBySpeciesKg");
+            if (goldenBySpecies != null && goldenBySpecies.isObject()) {
+                goldenBySpecies.fields().forEachRemaining(entry -> {
+                    if (!entry.getValue().isNumber() || entry.getValue().asDouble() < 0.0) {
+                        throw new IllegalArgumentException("Khối lượng cá Hoàng Kim không được âm.");
                     }
                 });
             }

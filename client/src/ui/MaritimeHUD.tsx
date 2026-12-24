@@ -140,6 +140,13 @@ function formatClock(hours: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+function formatMmSs(totalSeconds: number): string {
+  const s = Math.max(0, Math.ceil(totalSeconds));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
 function getClockBadge(hours: number): { label: string; isNight: boolean } {
   const h = ((hours % 24) + 24) % 24;
   if (h >= 5.2 && h < 7.0) return { label: 'BÌNH MINH', isNight: false };
@@ -524,6 +531,36 @@ export function MaritimeHUD({
           </div>
         </div>
 
+        {/* Compact 2-Phase Fish Market Surge Badge (stacks cleanly under Compass; never overlaps Sonar on mobile) */}
+        {economy.marketEvent.phase === 'ANNOUNCED' && (
+          <div className="max-w-[min(92vw,26rem)] truncate rounded-full border border-amber-400/65 bg-amber-950/88 px-2.5 py-0.5 text-center text-[10px] font-bold text-amber-200 shadow-lg backdrop-blur-md">
+            📢 {isCompactScreen ? 'Sắp gom mạnh' : '1p nữa gom mạnh'}{' '}
+            <span className="text-white">{economy.marketEvent.surgeSpeciesName}</span> (+
+            {economy.marketEvent.surgeBonusPct}%) ·{' '}
+            <span className="font-mono text-amber-300 tabular-nums">
+              {formatMmSs(economy.marketEvent.remainingSeconds)}
+            </span>
+          </div>
+        )}
+        {economy.marketEvent.phase === 'SURGE' && (
+          <div className="max-w-[min(92vw,27rem)] truncate rounded-full border border-emerald-400/65 bg-emerald-950/90 px-2.5 py-0.5 text-center text-[10px] font-bold text-emerald-200 shadow-lg backdrop-blur-md">
+            🔥 Sốt giá:{' '}
+            <span className="text-amber-300">
+              {economy.marketEvent.surgeSpeciesName} +{economy.marketEvent.surgeBonusPct}%
+            </span>
+            {!isCompactScreen && economy.marketEvent.glutSpeciesName && (
+              <span className="text-rose-300">
+                {' '}
+                · {economy.marketEvent.glutSpeciesName} -{economy.marketEvent.glutDiscountPct}%
+              </span>
+            )}{' '}
+            ·{' '}
+            <span className="font-mono text-white tabular-nums">
+              {formatMmSs(economy.marketEvent.remainingSeconds)}
+            </span>
+          </div>
+        )}
+
         {/* Active VHF Walkie-Talkie Status & Live Broadcast Indicators */}
         {multiplayer.status === 'connected' && (
           <div className="flex flex-wrap items-center justify-center gap-1">
@@ -583,6 +620,11 @@ export function MaritimeHUD({
                 {toastSpeciesParts.length > 0 && (
                   <div className="text-[11px] text-slate-200">
                     {toastSpeciesParts.join(' · ')}
+                  </div>
+                )}
+                {activeToast.goldenKg && activeToast.goldenKg > 0 && (
+                  <div className="inline-block rounded-full border border-amber-300/80 bg-amber-500/25 px-2.5 py-0.5 text-[10px] font-black text-amber-200">
+                    ✨ Luồng Cá Hoàng Kim: +{activeToast.goldenKg.toLocaleString('vi-VN')} kg (Bán ×1.8 giá!)
                   </div>
                 )}
                 {activeToast.highlights && activeToast.highlights.length > 0 && (

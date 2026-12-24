@@ -770,6 +770,31 @@ export class NpcFleetSystem {
     this.onNpcRescuedPlayer = cb;
   }
 
+  /** Builds an authentic Nghệ An NPC VHF callout announcing a newly spawned Golden Fish School & circling seagulls. */
+  public buildGoldenSchoolCallout(info: {
+    speciesName: string;
+    bearingLabel: string;
+    distanceFromPort: number;
+    durationSec: number;
+  }): VhfChatMessage {
+    const speakerPool = NPC_PROFILES.filter((p) => p.tier !== 'rookie');
+    const speaker = speakerPool[Math.floor(Math.random() * speakerPool.length)] ?? NPC_PROFILES[0];
+    const mins = (info.durationSec / 60).toFixed(1).replace('.0', '');
+    const templates = [
+      `✨ Alo anh em ơi! Ngoài ${info.bearingLabel} cách cảng tầm ${info.distanceFromPort}m thấy đàn hải âu chao liệng đông nghẹt — Luồng Cá Hoàng Kim (${info.speciesName} giá ×1.8) đang nổi, mau chạy ra vây trong ${mins} phút nghe!`,
+      `✨ Bà con chú ý! Phía ${info.bearingLabel} (~${info.distanceFromPort}m) chim hải âu đang quần đảo trên Luồng Cá Hoàng Kim ${info.speciesName} cực hiếm (bán ×1.8 giá), tranh thủ ra lưới đi!`,
+    ];
+    return {
+      id: `golden_npc_vhf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      playerId: speaker.id,
+      displayName: speaker.displayName,
+      boatCode: speaker.boatCode,
+      text: templates[Math.floor(Math.random() * templates.length)],
+      timestamp: Date.now(),
+      system: false,
+    };
+  }
+
   /** Returns live telemetry if an NPC vessel is currently en route to rescue the local player's SOS. */
   public getActiveRescuerInfo(
     playerX: number,

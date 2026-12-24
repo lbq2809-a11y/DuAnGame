@@ -109,6 +109,7 @@ const INITIAL_METRICS: EngineMetrics = {
     netCanClose: false,
     lightBuoy: null,
     portBlip: { relRight: 0, relForward: -118, distance: 118 },
+    goldenSchool: null,
     remoteBoats: [],
     nearestSchool: null,
     engineWarning: false,
@@ -129,6 +130,7 @@ const INITIAL_METRICS: EngineMetrics = {
       usedKg: 0,
       capacityKg: 2000,
       bySpeciesKg: { ca_com: 0, ca_nuc: 0, ca_trich: 0, ca_ngu: 0 },
+      goldenBySpeciesKg: { ca_com: 0, ca_nuc: 0, ca_trich: 0, ca_ngu: 0 },
     },
     lastCatch: null,
   },
@@ -150,6 +152,7 @@ const INITIAL_METRICS: EngineMetrics = {
     freshnessPct: 100,
     freshnessPriceMultiplier: 1.05,
     hullPct: 100,
+    hullMaxDurability: 100,
     hullDamagedSlowdown: false,
     marketQuotes: {
       ca_com: {
@@ -181,12 +184,23 @@ const INITIAL_METRICS: EngineMetrics = {
         trend: 'stable',
       },
     },
+    marketEvent: {
+      phase: 'NORMAL',
+      surgeSpeciesId: null,
+      surgeSpeciesName: '',
+      surgeBonusPct: 0,
+      glutSpeciesId: null,
+      glutSpeciesName: '',
+      glutDiscountPct: 0,
+      remainingSeconds: 28,
+      eventSeq: 0,
+    },
     fuelPricePerLiter: 22_000,
     icePricePerKg: 2_500,
     repairPricePerPct: 25_000,
     repairCostMultiplier: 1.0,
     portMaintenanceFeeRate: 0,
-    totalCoreUpgradeLevel: 3,
+    totalCoreUpgradeLevel: 5,
     averageShipLevel: 1.0,
     rescueFeeVnd: 400_000,
     lastAlert: null,
@@ -625,6 +639,12 @@ export function App() {
         const mpClient = multiplayerClientRef.current;
         if (mpClient?.isConnected()) {
           mpClient.sendNpcVhfChat(msg.boatCode, msg.displayName, msg.text);
+        }
+      },
+      onLocalVhfAnnouncement: (msg) => {
+        setChatMessages((prev) => [...prev.slice(-39), msg]);
+        if (!chatOpenRef.current) {
+          setChatUnreadCount((c) => Math.min(99, c + 1));
         }
       },
       onTripSummary: (summary) => {
@@ -1138,6 +1158,8 @@ export function App() {
         const grossRev = res.data.grossRevenueVnd ?? res.data.deltaVnd;
         const maintFee = res.data.maintenanceFeeVnd ?? 0;
         const maintRate = res.data.maintenanceFeeRate ?? (maintFee > 0 ? 0.04 : 0);
+        const marketDelta = res.data.marketDeltaVnd ?? 0;
+        const goldenBonus = res.data.goldenBonusVnd ?? 0;
         eng.recordOnlineSale(
           soldMap,
           grossRev,
@@ -1146,6 +1168,8 @@ export function App() {
           false,
           maintFee,
           maintRate,
+          marketDelta,
+          goldenBonus,
         );
         void pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
         eng.notifySystemAlert('success', res.data.message);
@@ -1175,6 +1199,8 @@ export function App() {
         const grossRev = res.data.grossRevenueVnd ?? res.data.deltaVnd;
         const maintFee = res.data.maintenanceFeeVnd ?? 0;
         const maintRate = res.data.maintenanceFeeRate ?? (maintFee > 0 ? 0.04 : 0);
+        const marketDelta = res.data.marketDeltaVnd ?? 0;
+        const goldenBonus = res.data.goldenBonusVnd ?? 0;
         eng.recordOnlineSale(
           soldBefore,
           grossRev,
@@ -1183,6 +1209,8 @@ export function App() {
           true,
           maintFee,
           maintRate,
+          marketDelta,
+          goldenBonus,
         );
         void pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
         eng.notifySystemAlert('success', res.data.message);

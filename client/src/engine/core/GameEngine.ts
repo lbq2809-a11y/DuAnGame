@@ -67,6 +67,8 @@ export interface GameEngineOptions {
   onToggleLeaderboard?: () => void;
   onOnlineRescueComplete?: (mode: 'REFUEL_AT_SEA' | 'TOW_TO_PORT', wasHullFailure: boolean) => void;
   onNpcVhfMessage?: (msg: VhfChatMessage) => void;
+  /** Local VHF feed announcements (2-phase Market Surge & local Golden School NPC callouts) */
+  onLocalVhfAnnouncement?: (msg: VhfChatMessage) => void;
   onTripSummary?: (summary: TripSummaryData) => void;
   onLocalSosStart?: (reason: string) => void;
   onLocalSosCancel?: () => void;
@@ -350,7 +352,38 @@ export class GameEngine {
     const initialPaused = options.initialEnvironment?.timePaused ?? false;
     const initialWave = options.initialEnvironment?.waveIntensity ?? 1.0;
 
-    this.economySystem = new EconomyResourceSystem(initialTime);
+    this.economySystem = new EconomyResourceSystem(initialTime, (announcementText) => {
+      options.onLocalVhfAnnouncement?.({
+        id: `market_vhf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        playerId: 0,
+        displayName: 'Ban Quản Lý Chợ Cá',
+        boatCode: 'QUỲNH-LẬP',
+        text: announcementText,
+        timestamp: Date.now(),
+        system: true,
+      });
+      this.audioSystem.playVhfSquelch();
+      this.telemetryDirty = true;
+    });
+    this.fishSystem.setGoldenEventCallbacks({
+      onSpawned: (info) => {
+        const calloutMsg = this.npcFleetSystem.buildGoldenSchoolCallout(info);
+        options.onLocalVhfAnnouncement?.(calloutMsg);
+        this.audioSystem.playVhfSquelch();
+        this.economySystem.emitSystemAlert(
+          'success',
+          `✨ Luồng Cá Hoàng Kim (${info.speciesName} ×1.8) vừa xuất hiện phía ${info.bearingLabel} (~${info.distanceFromPort}m) — Nhìn đàn hải âu trên trời!`,
+        );
+        this.telemetryDirty = true;
+      },
+      onExpired: () => {
+        this.economySystem.emitSystemAlert(
+          'info',
+          '🕊️ Đàn hải âu đã bay đi — Luồng Cá Hoàng Kim vừa lặn xuống biển sâu.',
+        );
+        this.telemetryDirty = true;
+      },
+    });
     this.weatherSystem = new WeatherSystem(
       this.scene,
       {
@@ -370,33 +403,43 @@ export class GameEngine {
     );
     this.upgradeSystem = new UpgradeSystem();
     this.progressionSystem = new ProgressionSystem();
-    this.purseSeineSystem.setOnCatchAdded((addedKg, prevKg, newKg, clipped, addedBySpeciesKg) => {
-      if (addedKg > 0 || clipped) {
-        this.economySystem.onFishCaught(addedKg, prevKg, newKg, clipped);
-      }
-      this.audioSystem.playHaulComplete(addedKg > 0);
-      const highlights = addedKg > 0 ? this.progressionSystem.recordHaul(addedBySpeciesKg) : [];
-      if (addedKg > 0) {
-        this.fishSystem.clearStarterTargetHighlight();
-        // Juicy short camera shake + achievement chime when unlocking a new species or beating a kg record
-        this.triggerCameraShake(0.32, Math.min(0.24, 0.11 + addedKg * 0.00028));
-        if (highlights.length > 0) {
-          this.audioSystem.playPortAction('upgrade');
+    this.purseSeineSystem.setOnCatchAdded(
+      (addedKg, prevKg, newKg, clipped, addedBySpeciesKg, addedGoldenBySpeciesKg) => {
+        if (addedKg > 0 || clipped) {
+          this.economySystem.onFishCaught(addedKg, prevKg, newKg, clipped);
         }
-        this.npcFleetSystem.notifyPlayerCatchAchievement(
-          this.currentBoatCode,
-          addedKg,
-          highlights,
-          this.boatController.state.x,
-          this.boatController.state.z,
-        );
-        this.stats.totalHauls += 1;
-        this.stats.totalFishCaughtKg += addedKg;
-        this.saveProgressNow(false);
-      }
-      this.telemetryDirty = true;
-      return highlights;
-    });
+        this.audioSystem.playHaulComplete(addedKg > 0);
+        const highlights =
+          addedKg > 0
+            ? this.progressionSystem.recordHaul(addedBySpeciesKg, addedGoldenBySpeciesKg)
+            : [];
+        if (addedKg > 0) {
+          this.fishSystem.clearStarterTargetHighlight();
+          // Juicy short camera shake + achievement chime when unlocking a new species or beating a kg record
+          this.triggerCameraShake(0.32, Math.min(0.24, 0.11 + addedKg * 0.00028));
+          const caughtGoldenTotal =
+            addedGoldenBySpeciesKg.ca_com +
+            addedGoldenBySpeciesKg.ca_nuc +
+            addedGoldenBySpeciesKg.ca_trich +
+            addedGoldenBySpeciesKg.ca_ngu;
+          if (highlights.length > 0 || caughtGoldenTotal > 0) {
+            this.audioSystem.playPortAction('upgrade');
+          }
+          this.npcFleetSystem.notifyPlayerCatchAchievement(
+            this.currentBoatCode,
+            addedKg,
+            highlights,
+            this.boatController.state.x,
+            this.boatController.state.z,
+          );
+          this.stats.totalHauls += 1;
+          this.stats.totalFishCaughtKg += addedKg;
+          this.saveProgressNow(false);
+        }
+        this.telemetryDirty = true;
+        return highlights;
+      },
+    );
 
     this.playerTowTarget = {
       getPosition: () => ({
@@ -998,7 +1041,10 @@ export class GameEngine {
     if (this.disposed) return;
     this.upgradeSystem.setLevels(saveData.upgrades);
     this.applyAllUpgrades();
-    this.purseSeineSystem.restoreHoldState(saveData.cargo.bySpeciesKg);
+    this.purseSeineSystem.restoreHoldState(
+      saveData.cargo.bySpeciesKg,
+      saveData.cargo.goldenBySpeciesKg,
+    );
     this.economySystem.restoreFromSave({
       money: saveData.money,
       fuel: saveData.fuel,
@@ -1079,6 +1125,7 @@ export class GameEngine {
   private applyAllUpgrades(): void {
     const s = this.upgradeSystem.resolveStats();
     this.boatController.applyEngineUpgrade(s.maxSpeedMs, s.accelMult, s.rudderMult);
+    this.buoyancySystem.setStormStabilizer(s.stormStabilizer);
     this.wakeSystem.setEngineWakeBoost(s.wakeBoost);
     this.fishingLightSystem.applyLightUpgrade(
       s.oceanLightRadius,
@@ -1092,6 +1139,8 @@ export class GameEngine {
       s.catchRetentionBonus,
       s.fishCapacityKg,
       s.sonarLevel,
+      s.catchYieldMult,
+      s.waveSlippageProtection,
     );
     this.economySystem.applyUpgrades(
       s.maxFuelLiters,
@@ -1104,6 +1153,8 @@ export class GameEngine {
       s.portMaintenanceFeeRate,
       s.totalCoreUpgradeLevel,
       s.averageShipLevel,
+      s.hullDurabilityMult,
+      s.stormDamageMult,
     );
     if (this.boatRig.mounts.radarSpinner) {
       this.boatRig.mounts.radarSpinner.visible = s.showRoofRadar;
@@ -1144,7 +1195,10 @@ export class GameEngine {
 
     this.upgradeSystem.setLevels(loadedSave.upgrades);
     this.applyAllUpgrades();
-    this.purseSeineSystem.restoreHoldState(loadedSave.cargo.bySpeciesKg);
+    this.purseSeineSystem.restoreHoldState(
+      loadedSave.cargo.bySpeciesKg,
+      loadedSave.cargo.goldenBySpeciesKg,
+    );
     this.economySystem.restoreFromSave({
       money: loadedSave.money,
       fuel: loadedSave.fuel,
@@ -1272,6 +1326,7 @@ export class GameEngine {
       upgrades: this.upgradeSystem.getLevels(),
       cargo: {
         bySpeciesKg: { ...hold.bySpeciesKg },
+        goldenBySpeciesKg: { ...hold.goldenBySpeciesKg },
         freshnessPct: econ.freshnessPct,
       },
       market: {
@@ -1368,10 +1423,15 @@ export class GameEngine {
   public sellFishSpecies(speciesId: FishSpeciesId): void {
     if (this.disposed || !this.isDocked) return;
     const freshnessBefore = this.economySystem.getTelemetry().freshnessPct;
-    const soldKg = this.purseSeineSystem.removeSpeciesFromHold(speciesId);
+    const { soldKg, goldenKg } = this.purseSeineSystem.removeSpeciesFromHold(speciesId);
     if (soldKg > 0) {
       const remainingKg = this.purseSeineSystem.getHoldState().usedKg;
-      const settlement = this.economySystem.creditFishSale(speciesId, soldKg, remainingKg);
+      const settlement = this.economySystem.creditFishSale(
+        speciesId,
+        soldKg,
+        remainingKg,
+        goldenKg,
+      );
       this.stats.totalMoneyEarnedVnd += settlement.netRevenueVnd;
       this.audioSystem.playPortAction('sell');
 
@@ -1390,6 +1450,8 @@ export class GameEngine {
         false,
         settlement.maintenanceFeeVnd,
         settlement.maintenanceFeeRate,
+        settlement.marketDeltaVnd,
+        settlement.goldenBonusVnd,
       );
       if (summary) {
         this.onTripSummary?.(summary);
@@ -1405,8 +1467,8 @@ export class GameEngine {
     const hold = this.purseSeineSystem.getHoldState();
     if (hold.usedKg <= 0) return;
     const freshnessBefore = this.economySystem.getTelemetry().freshnessPct;
-    const soldBySpecies = this.purseSeineSystem.clearHold();
-    const settlement = this.economySystem.creditSellAllFish(soldBySpecies);
+    const { bySpeciesKg: soldBySpecies, goldenBySpeciesKg } = this.purseSeineSystem.clearHold();
+    const settlement = this.economySystem.creditSellAllFish(soldBySpecies, goldenBySpeciesKg);
     this.stats.totalMoneyEarnedVnd += settlement.netRevenueVnd;
     this.audioSystem.playPortAction('sell');
 
@@ -1418,6 +1480,8 @@ export class GameEngine {
       true,
       settlement.maintenanceFeeVnd,
       settlement.maintenanceFeeRate,
+      settlement.marketDeltaVnd,
+      settlement.goldenBonusVnd,
     );
     if (summary) {
       this.onTripSummary?.(summary);
@@ -1436,6 +1500,8 @@ export class GameEngine {
     isSellAll: boolean,
     maintenanceFeeVnd = 0,
     maintenanceFeeRate = 0,
+    marketDeltaVnd = 0,
+    goldenBonusVnd = 0,
   ): void {
     if (this.disposed) return;
     const summary = this.progressionSystem.recordFishSale(
@@ -1446,6 +1512,8 @@ export class GameEngine {
       isSellAll,
       maintenanceFeeVnd,
       maintenanceFeeRate,
+      marketDeltaVnd,
+      goldenBonusVnd,
     );
     if (summary) {
       this.onTripSummary?.(summary);

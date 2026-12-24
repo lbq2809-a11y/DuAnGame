@@ -162,7 +162,7 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
       );
       ctx.stroke();
 
-      // 5. Fish school echo clouds (Lv 1-2: uniform phosphor green; Lv 3+: High-Value Gold/Orange; Lv 5: Deep Offshore rings)
+      // 5. Fish school echo clouds (Lv 1-2: uniform phosphor green; Lv 3+: High-Value Gold/Orange; Lv 5: Deep Offshore rings; Golden School radiant star)
       const pulse = 0.78 + 0.22 * Math.sin(elapsedSec * 7.5);
       const hvUnlocked = Boolean(data.highValueHighlightUnlocked);
       for (let i = 0; i < data.schools.length; i++) {
@@ -172,10 +172,56 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
         const py = HALF - sc.relForward * scale;
         const blobR = Math.max(5.5, sc.radius * scale * 1.25);
 
+        const isGolden = Boolean(sc.isGoldenSchool);
         const isHv = Boolean(sc.isHighValue);
         const isDeep = Boolean(sc.isDeepOffshore);
-        const isHot = (hvUnlocked && isHv) || sc.densityScore >= 0.75;
+        const isHot = isGolden || (hvUnlocked && isHv) || sc.densityScore >= 0.75;
         const intensityMod = isHot ? pulse : 1.0;
+
+        if (isGolden) {
+          // Radiant blinking Golden Fish School beacon (visible at ALL Sonar levels when within range!)
+          ctx.save();
+          const gWave = (elapsedSec * 1.1) % 1.0;
+          const gGrad = ctx.createRadialGradient(px, py, 1, px, py, blobR * 1.75);
+          gGrad.addColorStop(0, `rgba(254, 240, 138, ${0.96 * pulse})`);
+          gGrad.addColorStop(0.5, `rgba(250, 204, 21, ${0.58 * pulse})`);
+          gGrad.addColorStop(1, 'rgba(245, 158, 11, 0.0)');
+          ctx.fillStyle = gGrad;
+          ctx.beginPath();
+          ctx.arc(px, py, blobR * 1.75, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = `rgba(253, 224, 71, ${(1 - gWave) * 0.95})`;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(px, py, blobR + 2 + gWave * 12, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Crisp 4-point golden star core
+          const sr = Math.max(4.0, blobR * 0.62);
+          ctx.fillStyle = '#fef9c3';
+          ctx.strokeStyle = '#ca8a04';
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.moveTo(px, py - sr);
+          ctx.lineTo(px + sr * 0.36, py - sr * 0.36);
+          ctx.lineTo(px + sr, py);
+          ctx.lineTo(px + sr * 0.36, py + sr * 0.36);
+          ctx.lineTo(px, py + sr);
+          ctx.lineTo(px - sr * 0.36, py + sr * 0.36);
+          ctx.lineTo(px - sr, py);
+          ctx.lineTo(px - sr * 0.36, py - sr * 0.36);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.font = 'bold 7px ui-monospace, SFMono-Regular, monospace';
+          ctx.fillStyle = '#fef08a';
+          ctx.textAlign = 'center';
+          ctx.fillText('HOÀNG KIM', px, py - blobR - 4);
+          ctx.restore();
+          continue;
+        }
 
         // Soft outer echo cloud
         const grad = ctx.createRadialGradient(px, py, 1, px, py, blobR * 1.35);
@@ -515,6 +561,37 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
         ctx.restore();
       }
 
+      // 6c. Golden Fish School off-radar edge pointer arrow (unlocked from Radar Sonar Lv 2+)
+      if (data.goldenSchool && data.sonarLevel >= 2) {
+        const gs = data.goldenSchool;
+        const gx = HALF + gs.relRight * scale;
+        const gy = HALF - gs.relForward * scale;
+        const distPx = Math.hypot(gx - HALF, gy - HALF);
+        if (distPx > INNER_RADIUS - 6) {
+          const angle = Math.atan2(gy - HALF, gx - HALF);
+          const rimR = INNER_RADIUS - 4.5;
+          const ax = HALF + Math.cos(angle) * rimR;
+          const ay = HALF + Math.sin(angle) * rimR;
+          const blink = Math.sin(elapsedSec * 7.5) > -0.25;
+
+          ctx.save();
+          ctx.translate(ax, ay);
+          ctx.rotate(angle);
+          ctx.fillStyle = blink ? '#facc15' : '#ca8a04';
+          ctx.strokeStyle = '#fefce8';
+          ctx.lineWidth = 1.15;
+          ctx.beginPath();
+          ctx.moveTo(5.8, 0);
+          ctx.lineTo(-4.4, -4.4);
+          ctx.lineTo(-2.1, 0);
+          ctx.lineTo(-4.4, 4.4);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       // 7. Heading-Up Boat Marker fixed at radar center pointing UP
       ctx.fillStyle = '#f8fafc';
       ctx.strokeStyle = '#020617';
@@ -598,6 +675,16 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                     Quý
                   </span>
+                </span>
+              </div>
+            )}
+            {sonar.goldenSchool && (
+              <div className="flex items-center justify-between gap-1 rounded border border-amber-300/45 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                <span className="truncate">✨ Hoàng Kim</span>
+                <span className="shrink-0 font-mono tabular-nums text-amber-100">
+                  {Math.round(sonar.goldenSchool.distance)}m ·{' '}
+                  {Math.floor(sonar.goldenSchool.remainingSeconds / 60)}:
+                  {String(sonar.goldenSchool.remainingSeconds % 60).padStart(2, '0')}
                 </span>
               </div>
             )}

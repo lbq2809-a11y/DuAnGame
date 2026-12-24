@@ -170,7 +170,10 @@ export class PurseSeineSystem {
   private readonly nodes: NetNode[] = [];
   private maxNetMeters = DEFAULT_MAX_NET_METERS;
   private haulDurationSec = DEFAULT_HAULING_DURATION_SEC;
+  private catchYieldMult = 1.0;
   private catchRetentionBonus = 0;
+  private waveSlippageProtection = 0;
+  private lastWaveIntensity = 1.0;
   private sonarLevel: UpgradeLevel = 1;
   private deployedMeters = 0;
   private distanceToHeadBuoy = 0;
@@ -187,6 +190,7 @@ export class PurseSeineSystem {
     usedKg: 0,
     capacityKg: FISH_HOLD_CAPACITY_KG,
     bySpeciesKg: { ca_com: 0, ca_nuc: 0, ca_trich: 0, ca_ngu: 0 },
+    goldenBySpeciesKg: { ca_com: 0, ca_nuc: 0, ca_trich: 0, ca_ngu: 0 },
   };
   private onCatchAdded?: (
     addedKg: number,
@@ -194,6 +198,7 @@ export class PurseSeineSystem {
     newUsedKg: number,
     holdFullClipped: boolean,
     addedBySpeciesKg: Record<FishSpeciesId, number>,
+    addedGoldenBySpeciesKg: Record<FishSpeciesId, number>,
   ) => CatchRecordHighlight[] | void;
 
   // Draw Call 1: InstancedMesh floats (index 0 = blinking orange head buoy, 1..N = yellow floats)
@@ -521,6 +526,9 @@ export class PurseSeineSystem {
       bz,
       this.catchRetentionBonus,
       this.sonarLevel,
+      this.catchYieldMult,
+      this.lastWaveIntensity,
+      this.waveSlippageProtection,
     );
 
     this.phase = 'CLOSING';
@@ -537,33 +545,44 @@ export class PurseSeineSystem {
       newUsedKg: number,
       holdFullClipped: boolean,
       addedBySpeciesKg: Record<FishSpeciesId, number>,
+      addedGoldenBySpeciesKg: Record<FishSpeciesId, number>,
     ) => CatchRecordHighlight[] | void,
   ): void {
     this.onCatchAdded = cb;
   }
 
-  /** Applies Net/Winch & Fish Hold upgrade tiers dynamically without reallocating GPU buffers. */
+  /** Applies Hydraulic Net/Winch, Fish Hold & Sonar upgrades dynamically without reallocating GPU buffers. */
   public applyUpgrades(
     maxNetMeters: number,
     haulDurationSec: number,
     catchRetentionBonus: number,
     holdCapacityKg: number,
     sonarLevel: UpgradeLevel = 1,
+    catchYieldMult = 1.0,
+    waveSlippageProtection = 0,
   ): void {
     this.maxNetMeters = Math.min(ABSOLUTE_MAX_NET_METERS, Math.max(120, maxNetMeters));
     this.haulDurationSec = Math.max(1.5, haulDurationSec);
     this.catchRetentionBonus = THREE.MathUtils.clamp(catchRetentionBonus, 0, 0.35);
     this.hold.capacityKg = Math.max(1000, holdCapacityKg);
     this.sonarLevel = sonarLevel;
+    this.catchYieldMult = THREE.MathUtils.clamp(catchYieldMult, 0.8, 2.5);
+    this.waveSlippageProtection = THREE.MathUtils.clamp(waveSlippageProtection, 0, 0.95);
     this.recomputeHoldTotal();
   }
 
-  /** Restores saved cargo weights from SaveSystem cleanly. */
-  public restoreHoldState(bySpeciesKg: Record<FishSpeciesId, number>): void {
-    this.hold.bySpeciesKg.ca_com = Math.max(0, Math.round(bySpeciesKg.ca_com));
-    this.hold.bySpeciesKg.ca_nuc = Math.max(0, Math.round(bySpeciesKg.ca_nuc));
-    this.hold.bySpeciesKg.ca_trich = Math.max(0, Math.round(bySpeciesKg.ca_trich));
-    this.hold.bySpeciesKg.ca_ngu = Math.max(0, Math.round(bySpeciesKg.ca_ngu));
+  /** Restores saved cargo weights (including optional Golden School subset) from SaveSystem cleanly. */
+  public restoreHoldState(
+    bySpeciesKg: Record<FishSpeciesId, number>,
+    goldenBySpeciesKg?: Record<FishSpeciesId, number>,
+  ): void {
+    const keys: FishSpeciesId[] = ['ca_com', 'ca_nuc', 'ca_trich', 'ca_ngu'];
+    for (const sp of keys) {
+      const total = Math.max(0, Math.round(bySpeciesKg[sp] ?? 0));
+      const golden = Math.min(total, Math.max(0, Math.round(goldenBySpeciesKg?.[sp] ?? 0)));
+      this.hold.bySpeciesKg[sp] = total;
+      this.hold.goldenBySpeciesKg[sp] = golden;
+    }
     this.recomputeHoldTotal();
     if (this.hold.usedKg > this.hold.capacityKg) {
       this.hold.usedKg = this.hold.capacityKg;
@@ -575,24 +594,34 @@ export class PurseSeineSystem {
     return this.hold;
   }
 
-  /** Removes all kg of a single species from the Fish Hold (called on port sale). */
-  public removeSpeciesFromHold(speciesId: FishSpeciesId): number {
-    const kg = this.hold.bySpeciesKg[speciesId];
-    if (kg <= 0) return 0;
+  /** Removes all kg of a single species from the Fish Hold and returns both total and golden subset. */
+  public removeSpeciesFromHold(speciesId: FishSpeciesId): { soldKg: number; goldenKg: number } {
+    const soldKg = this.hold.bySpeciesKg[speciesId];
+    const goldenKg = Math.min(soldKg, this.hold.goldenBySpeciesKg[speciesId]);
+    if (soldKg <= 0) return { soldKg: 0, goldenKg: 0 };
     this.hold.bySpeciesKg[speciesId] = 0;
+    this.hold.goldenBySpeciesKg[speciesId] = 0;
     this.recomputeHoldTotal();
-    return kg;
+    return { soldKg, goldenKg };
   }
 
-  /** Empties the entire Fish Hold and returns sold kg per species. */
-  public clearHold(): Record<FishSpeciesId, number> {
-    const sold: Record<FishSpeciesId, number> = { ...this.hold.bySpeciesKg };
+  /** Empties the entire Fish Hold and returns sold kg per species along with golden catch kg. */
+  public clearHold(): {
+    bySpeciesKg: Record<FishSpeciesId, number>;
+    goldenBySpeciesKg: Record<FishSpeciesId, number>;
+  } {
+    const bySpeciesKg: Record<FishSpeciesId, number> = { ...this.hold.bySpeciesKg };
+    const goldenBySpeciesKg: Record<FishSpeciesId, number> = { ...this.hold.goldenBySpeciesKg };
     this.hold.bySpeciesKg.ca_com = 0;
     this.hold.bySpeciesKg.ca_nuc = 0;
     this.hold.bySpeciesKg.ca_trich = 0;
     this.hold.bySpeciesKg.ca_ngu = 0;
+    this.hold.goldenBySpeciesKg.ca_com = 0;
+    this.hold.goldenBySpeciesKg.ca_nuc = 0;
+    this.hold.goldenBySpeciesKg.ca_trich = 0;
+    this.hold.goldenBySpeciesKg.ca_ngu = 0;
     this.hold.usedKg = 0;
-    return sold;
+    return { bySpeciesKg, goldenBySpeciesKg };
   }
 
   /** Deducts a fraction (e.g. 0.40) of all fish in hold during emergency hull failure tow. */
@@ -603,7 +632,12 @@ export class PurseSeineSystem {
     for (const sp of speciesKeys) {
       const current = this.hold.bySpeciesKg[sp];
       const lost = Math.round(current * clamped);
-      this.hold.bySpeciesKg[sp] = Math.max(0, current - lost);
+      const next = Math.max(0, current - lost);
+      this.hold.bySpeciesKg[sp] = next;
+      this.hold.goldenBySpeciesKg[sp] = Math.min(
+        next,
+        Math.round(this.hold.goldenBySpeciesKg[sp] * (1 - clamped)),
+      );
       totalLost += lost;
     }
     this.recomputeHoldTotal();
@@ -629,8 +663,15 @@ export class PurseSeineSystem {
       ca_trich: 0,
       ca_ngu: 0,
     };
+    const addedGoldenBySpecies: Record<FishSpeciesId, number> = {
+      ca_com: 0,
+      ca_nuc: 0,
+      ca_trich: 0,
+      ca_ngu: 0,
+    };
 
     let addedTotalKg = 0;
+    let addedGoldenKg = 0;
     let holdFullClipped = false;
 
     if (result && rawKg > 0) {
@@ -643,9 +684,16 @@ export class PurseSeineSystem {
       const speciesKeys: FishSpeciesId[] = ['ca_com', 'ca_nuc', 'ca_trich', 'ca_ngu'];
       for (const sp of speciesKeys) {
         const kg = Math.round(result.bySpeciesKg[sp] * scale);
+        const gKg = Math.min(kg, Math.round((result.goldenBySpeciesKg[sp] ?? 0) * scale));
         addedBySpecies[sp] = kg;
+        addedGoldenBySpecies[sp] = gKg;
         this.hold.bySpeciesKg[sp] += kg;
+        this.hold.goldenBySpeciesKg[sp] = Math.min(
+          this.hold.bySpeciesKg[sp],
+          this.hold.goldenBySpeciesKg[sp] + gKg,
+        );
         addedTotalKg += kg;
+        addedGoldenKg += gKg;
       }
       this.recomputeHoldTotal();
       this.hold.usedKg = Math.min(this.hold.capacityKg, this.hold.usedKg);
@@ -658,12 +706,14 @@ export class PurseSeineSystem {
         this.hold.usedKg,
         holdFullClipped,
         addedBySpecies,
+        addedGoldenBySpecies,
       ) ?? undefined;
 
     this.lastCatch = {
       id: ++this.catchSeq,
       totalKg: addedTotalKg,
       bySpeciesKg: addedBySpecies,
+      goldenKg: addedGoldenKg > 0 ? addedGoldenKg : undefined,
       wasEmpty: rawKg <= 0,
       holdFullClipped,
       highlights: highlights && highlights.length > 0 ? highlights : undefined,
@@ -740,6 +790,7 @@ export class PurseSeineSystem {
     lighting: SkyLightingState,
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+    this.lastWaveIntensity = waveIntensity;
     this.boat.mounts.netStern.getWorldPosition(this.sternWorldPos);
 
     // Sync boil foam tint with SkySystem lighting
@@ -1101,6 +1152,7 @@ export class PurseSeineSystem {
         usedKg: this.hold.usedKg,
         capacityKg: this.hold.capacityKg,
         bySpeciesKg: { ...this.hold.bySpeciesKg },
+        goldenBySpeciesKg: { ...this.hold.goldenBySpeciesKg },
       },
       lastCatch: this.lastCatch,
     };

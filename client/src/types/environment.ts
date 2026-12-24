@@ -83,6 +83,8 @@ export interface FishHoldState {
   usedKg: number;
   capacityKg: number;
   bySpeciesKg: Record<FishSpeciesId, number>;
+  /** Subset of bySpeciesKg caught from Golden Fish Schools (sells for 1.8x value) */
+  goldenBySpeciesKg: Record<FishSpeciesId, number>;
 }
 
 export interface CatchRecordHighlight {
@@ -98,6 +100,7 @@ export interface CatchSummaryEvent {
   id: number;
   totalKg: number;
   bySpeciesKg: Record<FishSpeciesId, number>;
+  goldenKg?: number;
   wasEmpty: boolean;
   holdFullClipped: boolean;
   /** Newly unlocked Almanac species & broken personal records from this haul */
@@ -140,6 +143,8 @@ export interface SonarSchoolBlip {
   isHighValue?: boolean;
   /** True for deep offshore schools only detectable by Sonar Lv 5+ */
   isDeepOffshore?: boolean;
+  /** True for timed Golden Fish School event (1.8x sale value & high trophy rate) */
+  isGoldenSchool?: boolean;
 }
 
 export interface SonarBuoyBlip {
@@ -207,6 +212,14 @@ export interface PortTelemetry {
   isDocked: boolean;
 }
 
+export interface SonarGoldenBlip {
+  relRight: number;
+  relForward: number;
+  distance: number;
+  remainingSeconds: number;
+  speciesName: string;
+}
+
 export interface SonarSnapshot {
   rangeMeters: number;
   schools: SonarSchoolBlip[];
@@ -219,8 +232,10 @@ export interface SonarSnapshot {
   netCanClose: boolean;
   /** Floating Light Buoy (Phao Đèn Giữ Cá) position in Heading-Up coordinates when active */
   lightBuoy: SonarNetPoint | null;
-  /** Port docking anchor in Heading-Up coordinates (pinned to rim arrow if > 200m) */
+  /** Port docking anchor in Heading-Up coordinates (pinned to rim arrow if > range) */
   portBlip: SonarPortBlip;
+  /** Active Golden Fish School event beacon (rim golden arrow shown from Sonar Lv 2+ if outside range) */
+  goldenSchool: SonarGoldenBlip | null;
   /** Nearby online player vessels rendered as bright cyan directional triangles on Sonar */
   remoteBoats: SonarRemoteBoatBlip[];
   nearestSchool: {
@@ -232,6 +247,7 @@ export interface SonarSnapshot {
     spooked: boolean;
     isHighValue?: boolean;
     isDeepOffshore?: boolean;
+    isGoldenSchool?: boolean;
   } | null;
   engineWarning: boolean;
   /** Current Radar Sonar upgrade tier (1..5) */
@@ -240,6 +256,20 @@ export interface SonarSnapshot {
   highValueHighlightUnlocked: boolean;
   /** True at Sonar Lv 5: reveals deep offshore pelagic schools */
   deepOffshoreDetectUnlocked: boolean;
+}
+
+export type MarketEventPhase = 'NORMAL' | 'ANNOUNCED' | 'SURGE';
+
+export interface MarketEventTelemetry {
+  phase: MarketEventPhase;
+  surgeSpeciesId: FishSpeciesId | null;
+  surgeSpeciesName: string;
+  surgeBonusPct: number;
+  glutSpeciesId: FishSpeciesId | null;
+  glutSpeciesName: string;
+  glutDiscountPct: number;
+  remainingSeconds: number;
+  eventSeq: number;
 }
 
 export type PriceTrend = 'high' | 'stable' | 'low';
@@ -269,21 +299,25 @@ export interface EconomyTelemetry {
   freshnessPct: number;
   /** Sell price multiplier derived from freshness (0.45..1.05) */
   freshnessPriceMultiplier: number;
-  /** Vessel hull integrity [0..100] */
+  /** Vessel hull integrity [0..100] (%) */
   hullPct: number;
+  /** Effective max hull durability points scaled by Reinforced Hull upgrade (100 -> 172) */
+  hullMaxDurability: number;
   /** True when hullPct < 35% (limits max speed to 75%) */
   hullDamagedSlowdown: boolean;
   marketQuotes: Record<FishSpeciesId, SpeciesMarketQuote>;
+  /** 2-Phase Dynamic Market Surge state (60s pre-announce -> 3m active surge) */
+  marketEvent: MarketEventTelemetry;
   fuelPricePerLiter: number;
   icePricePerKg: number;
   repairPricePerPct: number;
   /** Anti-inflation hull repair multiplier: 1 + (averageShipLevel - 1) * 0.15 */
   repairCostMultiplier: number;
-  /** Anti-inflation port & engine maintenance fee rate on fish sales (0 at Lv1 starter, 0.04 when total core levels > 3) */
+  /** Anti-inflation port & engine maintenance fee rate on fish sales (0 at Lv1 starter, 0.04 when total 5 core levels > 5) */
   portMaintenanceFeeRate: number;
-  /** Sum of core upgrade levels (engine + hold + sonar), range 3..15 */
+  /** Sum of 5 core upgrade levels (engine + hold + sonar + hull + net), range 5..25 */
   totalCoreUpgradeLevel: number;
-  /** Average core ship level (1.0..5.0) */
+  /** Average core ship level across 5 core categories (1.0..5.0) */
   averageShipLevel: number;
   rescueFeeVnd: number;
   lastAlert: GameAlertEvent | null;
@@ -315,17 +349,18 @@ export interface RescueTelemetry {
   towFeeVnd: number;
 }
 
-export type CoreUpgradeCategoryId = 'engine' | 'hold' | 'sonar';
-export type UpgradeCategoryId = 'engine' | 'hold' | 'sonar' | 'lights' | 'net' | 'sonarFuel';
+export type CoreUpgradeCategoryId = 'engine' | 'hold' | 'sonar' | 'hull' | 'net';
+export type UpgradeCategoryId = 'engine' | 'hold' | 'sonar' | 'hull' | 'net' | 'lights' | 'sonarFuel';
 export type UpgradeLevel = 1 | 2 | 3 | 4 | 5;
 
 export interface UpgradeLevels {
   engine: UpgradeLevel;
   hold: UpgradeLevel;
   sonar: UpgradeLevel;
+  hull: UpgradeLevel;
+  net: UpgradeLevel;
   /** Auxiliary & backward-compatible fields */
   lights: UpgradeLevel;
-  net: UpgradeLevel;
   sonarFuel: UpgradeLevel;
 }
 
@@ -532,7 +567,11 @@ export interface TripSummaryData {
   totalSoldKg: number;
   avgFreshnessPct: number;
   grossRevenueVnd: number;
-  /** Anti-inflation port & engine maintenance fee (0% for Lv1 starter, 4% when total core upgrade levels > 3) */
+  /** Difference versus baseline freshness-adjusted price caused by dynamic market surge/glut (+ or -) */
+  marketDeltaVnd: number;
+  /** Extra bonus revenue earned from Golden Fish School catches (+0.8x on top of market price = 1.8x total) */
+  goldenBonusVnd: number;
+  /** Anti-inflation port & engine maintenance fee (0% for Lv1 starter, 4% when total 5 core upgrade levels > 5) */
   portMaintenanceFeeVnd: number;
   portMaintenanceFeeRate: number;
   supplyCostVnd: number;

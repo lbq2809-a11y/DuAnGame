@@ -268,6 +268,9 @@ public class TradeService {
         ObjectNode bySpeciesNode = cargoNode.has("bySpeciesKg") && cargoNode.get("bySpeciesKg").isObject()
                 ? (ObjectNode) cargoNode.get("bySpeciesKg")
                 : cargoNode.putObject("bySpeciesKg");
+        ObjectNode goldenNode = cargoNode.has("goldenBySpeciesKg") && cargoNode.get("goldenBySpeciesKg").isObject()
+                ? (ObjectNode) cargoNode.get("goldenBySpeciesKg")
+                : null;
 
         int totalAfter = 0;
         for (String sp : TradeSession.SPECIES_KEYS) {
@@ -278,6 +281,10 @@ public class TradeService {
                             + receiving.cargo.getOrDefault(sp, 0)
             );
             bySpeciesNode.put(sp, nextKg);
+            if (goldenNode != null) {
+                int curGolden = Math.max(0, goldenNode.path(sp).asInt(0));
+                goldenNode.put(sp, Math.min(nextKg, curGolden));
+            }
             totalAfter += nextKg;
         }
         if (totalAfter == 0) {

@@ -45,16 +45,34 @@ function formatVnd(amount: number): string {
   return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
 }
 
-function getTrendBadge(trend: PriceTrend): { text: string; className: string } {
-  if (trend === 'high') {
+function formatSignedVnd(amount: number): string {
+  const rounded = Math.round(amount);
+  if (rounded === 0) return '0 đ';
+  const sign = rounded > 0 ? '+' : '-';
+  return `${sign}${Math.abs(rounded).toLocaleString('vi-VN')} đ`;
+}
+
+function formatMmSs(totalSeconds: number): string {
+  const s = Math.max(0, Math.ceil(totalSeconds));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function getTrendBadge(trend: PriceTrend, multiplier: number): { text: string; className: string } {
+  const pct = Math.round((multiplier - 1) * 100);
+  if (trend === 'high' || pct >= 8) {
     return {
-      text: 'Giá cao ▲',
-      className: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300',
+      text: `+${pct}% ▲`,
+      className:
+        pct >= 30
+          ? 'border-amber-300/75 bg-amber-500/25 text-amber-200'
+          : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300',
     };
   }
-  if (trend === 'low') {
+  if (trend === 'low' || pct <= -8) {
     return {
-      text: 'Giá thấp ▼',
+      text: `${pct}% ▼`,
       className: 'border-rose-400/40 bg-rose-500/15 text-rose-300',
     };
   }
@@ -119,22 +137,32 @@ export function PortOverlay({
   const freshnessRounded = Math.round(economy.freshnessPct);
   const freshnessBadge = getFreshnessStatus(economy.freshnessPct);
 
-  // Market revenue calculation matching EconomyResourceSystem
+  // Market revenue calculation matching EconomyResourceSystem (base * marketMult * freshness + Golden x1.8)
   const speciesRows = SPECIES_ORDER.map((sp) => {
     const quote = economy.marketQuotes[sp];
     const kg = hold.bySpeciesKg[sp];
+    const goldenKg = Math.min(kg, hold.goldenBySpeciesKg?.[sp] ?? 0);
+    const baseUnitPrice = Math.round(quote.basePriceVnd * economy.freshnessPriceMultiplier);
     const effectiveUnitPrice = Math.round(quote.currentPriceVnd * economy.freshnessPriceMultiplier);
-    const subtotal = Math.round(kg * effectiveUnitPrice);
+    const baseSubtotal = Math.round(kg * baseUnitPrice);
+    const marketSubtotal = Math.round(kg * effectiveUnitPrice);
+    const goldenBonus = Math.round(goldenKg * effectiveUnitPrice * 0.8);
+    const subtotal = marketSubtotal + goldenBonus;
     return {
       speciesId: sp,
       label: SPECIES_LABELS[sp],
       quote,
       kg,
+      goldenKg,
       effectiveUnitPrice,
+      marketDelta: marketSubtotal - baseSubtotal,
+      goldenBonus,
       subtotal,
     };
   });
   const totalSellAllGrossVnd = speciesRows.reduce((acc, r) => acc + r.subtotal, 0);
+  const totalMarketDeltaVnd = speciesRows.reduce((acc, r) => acc + r.marketDelta, 0);
+  const totalGoldenBonusVnd = speciesRows.reduce((acc, r) => acc + r.goldenBonus, 0);
   const sellAllMaintenanceFeeVnd =
     economy.portMaintenanceFeeRate > 0
       ? Math.round(totalSellAllGrossVnd * economy.portMaintenanceFeeRate)
@@ -288,6 +316,39 @@ export function PortOverlay({
         <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5">
           {activeTab === 'market' && (
             <div className="space-y-3.5">
+              {/* 2-Phase Dynamic Market Surge Banner & Countdown */}
+              {economy.marketEvent.phase === 'ANNOUNCED' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-950/35 px-3 py-2 text-[11px]">
+                  <span className="font-semibold text-amber-200">
+                    📢 Sắp sốt giá: Thương lái chuẩn bị gom mạnh{' '}
+                    <strong className="text-white">{economy.marketEvent.surgeSpeciesName}</strong>{' '}
+                    (+{economy.marketEvent.surgeBonusPct}%)!
+                  </span>
+                  <span className="rounded bg-amber-500/20 px-2 py-0.5 font-mono text-xs font-bold text-amber-300 tabular-nums">
+                    ⏱ {formatMmSs(economy.marketEvent.remainingSeconds)}
+                  </span>
+                </div>
+              )}
+              {economy.marketEvent.phase === 'SURGE' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/55 bg-emerald-950/35 px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                    <span className="text-emerald-200">🔥 Đang sốt giá:</span>
+                    <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-amber-200">
+                      {economy.marketEvent.surgeSpeciesName} +{economy.marketEvent.surgeBonusPct}%
+                    </span>
+                    {economy.marketEvent.glutSpeciesName && (
+                      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-200">
+                        Dư nguồn: {economy.marketEvent.glutSpeciesName} -
+                        {economy.marketEvent.glutDiscountPct}%
+                      </span>
+                    )}
+                  </div>
+                  <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-mono text-xs font-bold text-emerald-200 tabular-nums">
+                    ⏱ {formatMmSs(economy.marketEvent.remainingSeconds)}
+                  </span>
+                </div>
+              )}
+
               {/* Daily Orders Strip (2 rotating short port orders with claimable VND rewards) */}
               {dailyOrders.orders.length > 0 && (
                 <div className="rounded-xl border border-amber-400/30 bg-amber-950/20 p-2.5 sm:p-3">
@@ -393,7 +454,7 @@ export function PortOverlay({
 
                 <div className="divide-y divide-white/10">
                   {speciesRows.map((row) => {
-                    const trend = getTrendBadge(row.quote.trend);
+                    const trend = getTrendBadge(row.quote.trend, row.quote.multiplier);
                     const hasFish = row.kg > 0;
                     return (
                       <div
@@ -405,6 +466,11 @@ export function PortOverlay({
                           <div className="font-mono text-[10px] text-slate-400 tabular-nums">
                             Thực nhận: {formatVnd(row.effectiveUnitPrice)}/kg
                           </div>
+                          {row.goldenKg > 0 && (
+                            <div className="mt-0.5 inline-block rounded border border-amber-300/60 bg-amber-500/20 px-1 py-0.5 font-mono text-[9px] font-bold text-amber-200">
+                              ✨ {row.goldenKg}kg Hoàng Kim ×1.8
+                            </div>
+                          )}
                         </div>
 
                         <div className="col-span-3 flex flex-col items-start gap-0.5">
@@ -446,9 +512,33 @@ export function PortOverlay({
                 </div>
               </div>
 
-              {/* Port Maintenance Fee Transparency & Sell All CTA */}
+              {/* Port Maintenance Fee, Market Surge Delta & Sell All CTA */}
               <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-slate-900/65 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-0.5 text-[11px]">
+                  {hold.usedKg > 0 && (
+                    <div className="text-slate-300">
+                      Chênh lệch giá thị trường:{' '}
+                      <span
+                        className={`font-mono font-semibold tabular-nums ${
+                          totalMarketDeltaVnd > 0
+                            ? 'text-emerald-300'
+                            : totalMarketDeltaVnd < 0
+                              ? 'text-rose-300'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {formatSignedVnd(totalMarketDeltaVnd)}
+                      </span>
+                    </div>
+                  )}
+                  {totalGoldenBonusVnd > 0 && (
+                    <div className="text-amber-200">
+                      ✨ Thưởng Luồng Cá Hoàng Kim (×1.8):{' '}
+                      <span className="font-mono font-bold text-amber-300 tabular-nums">
+                        +{formatVnd(totalGoldenBonusVnd)}
+                      </span>
+                    </div>
+                  )}
                   <div className="text-slate-300">
                     Phí bến bãi &amp; bảo dưỡng máy:{' '}
                     {economy.portMaintenanceFeeRate > 0 ? (
@@ -462,7 +552,7 @@ export function PortOverlay({
                     )}
                   </div>
                   <div className="text-[10px] text-slate-400">
-                    Giá chợ biến động vào 06:00 mỗi sáng (hoặc mỗi 4 phút thực tế).
+                    Giá bán = Giá cơ bản × Hệ số thị trường × Độ tươi cá.
                   </div>
                 </div>
                 <button
@@ -624,7 +714,7 @@ export function PortOverlay({
                           : 'text-emerald-300'
                     }`}
                   >
-                    Độ bền: {hullPctRounded}%
+                    Độ bền: {hullPctRounded}% ({Math.round((economy.hullPct / 100) * economy.hullMaxDurability)}/{economy.hullMaxDurability})
                   </div>
                 </div>
                 <div className="mb-3 h-2 overflow-hidden rounded-full bg-slate-800">
@@ -789,7 +879,7 @@ export function PortOverlay({
                 })}
               </div>
 
-              {/* Collapsible Auxiliary Fishing Gear (Lights & Purse-Seine Net) for full backward compatibility */}
+              {/* Collapsible Auxiliary Fishing Gear (High-Pressure Lights) for full backward compatibility */}
               {auxUpgrades.length > 0 && (
                 <div className="border-t border-white/10 pt-2">
                   <button
@@ -797,7 +887,7 @@ export function PortOverlay({
                     onClick={() => setShowAuxUpgrades((prev) => !prev)}
                     className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-white/10 bg-slate-900/60 px-3 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:border-white/20 hover:text-white"
                   >
-                    <span>⚙️ Thiết bị đánh bắt phụ trợ (Đèn cao áp &amp; Lưới vây)</span>
+                    <span>💡 Thiết bị đánh bắt phụ trợ (Giàn đèn Cao áp)</span>
                     <span>{showAuxUpgrades ? '▲' : '▼'}</span>
                   </button>
 
