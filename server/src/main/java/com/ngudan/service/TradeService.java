@@ -22,10 +22,10 @@ public class TradeService {
 
     private static final Logger LOG = Logger.getLogger(TradeService.class);
 
-    // Must match client/src/engine/systems/UpgradeSystem.ts tier capacities 1:1
-    private static final int[] FISH_CAPACITY_BY_LEVEL = { 2000, 3500, 5500, 8000 };
-    private static final double[] ICE_CAPACITY_BY_LEVEL = { 400.0, 650.0, 950.0, 1300.0 };
-    private static final double[] FUEL_CAPACITY_BY_LEVEL = { 300.0, 450.0, 650.0, 900.0 };
+    // Must match client/src/engine/systems/UpgradeSystem.ts tier capacities 1:1 (Levels 1..5)
+    private static final int[] FISH_CAPACITY_BY_LEVEL = { 2000, 3000, 4200, 5500, 7000 };
+    private static final double[] ICE_CAPACITY_BY_LEVEL = { 400.0, 550.0, 720.0, 920.0, 1150.0 };
+    private static final double[] FUEL_CAPACITY_BY_LEVEL = { 300.0, 400.0, 520.0, 680.0, 880.0 };
 
     @Inject
     ObjectMapper objectMapper;
@@ -174,11 +174,13 @@ public class TradeService {
 
         JsonNode upg = root.path("upgrades");
         int holdLv = clampLevel(upg.path("hold").asInt(1));
-        int sonarFuelLv = clampLevel(upg.path("sonarFuel").asInt(1));
+        int sonarLv = upg.has("sonar") && upg.get("sonar").isNumber()
+                ? clampLevel(upg.get("sonar").asInt(1))
+                : clampLevel(upg.path("sonarFuel").asInt(1));
 
         lim.maxCargoKg = FISH_CAPACITY_BY_LEVEL[holdLv - 1];
         lim.maxIce = ICE_CAPACITY_BY_LEVEL[holdLv - 1];
-        lim.maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+        lim.maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarLv - 1];
 
         JsonNode bySpecies = root.path("cargo").path("bySpeciesKg");
         int sumCargo = 0;
@@ -286,6 +288,6 @@ public class TradeService {
     }
 
     private static int clampLevel(int lv) {
-        return Math.max(1, Math.min(4, lv));
+        return Math.max(1, Math.min(5, lv));
     }
 }

@@ -138,6 +138,8 @@ export class ProgressionSystem {
   private sessionSoldKg = 0;
   private sessionWeightedFreshness = 0;
   private sessionGrossRevenueVnd = 0;
+  private sessionMaintenanceFeeVnd = 0;
+  private sessionMaintenanceFeeRate = 0;
   private sessionSoldBySpecies: Record<FishSpeciesId, number> = {
     ca_com: 0,
     ca_nuc: 0,
@@ -217,7 +219,7 @@ export class ProgressionSystem {
   }
 
   /**
-   * Records fish sold at Lạch Quèn Market, advances matching Daily Orders, and produces a
+   * Records fish sold at Quỳnh Lập Market, advances matching Daily Orders, and produces a
    * `TripSummaryData` payload whenever the hold is cleared (`remainingHoldKg <= 0` or `isSellAll`).
    */
   public recordFishSale(
@@ -226,6 +228,8 @@ export class ProgressionSystem {
     freshnessPct: number,
     remainingHoldKg: number,
     isSellAll: boolean,
+    maintenanceFeeVnd = 0,
+    maintenanceFeeRate = 0,
   ): TripSummaryData | null {
     this.ensureCurrentDateOrders();
 
@@ -242,6 +246,8 @@ export class ProgressionSystem {
     this.sessionSoldKg += soldTotalKg;
     this.sessionWeightedFreshness += soldTotalKg * freshnessPct;
     this.sessionGrossRevenueVnd += Math.max(0, Math.round(grossRevenueVnd));
+    this.sessionMaintenanceFeeVnd += Math.max(0, Math.round(maintenanceFeeVnd));
+    this.sessionMaintenanceFeeRate = Math.max(this.sessionMaintenanceFeeRate, maintenanceFeeRate);
 
     // Advance Daily Orders progress
     for (const order of this.dailyOrders.orders) {
@@ -282,8 +288,11 @@ export class ProgressionSystem {
       totalSoldKg: this.sessionSoldKg,
       avgFreshnessPct: avgFreshness,
       grossRevenueVnd: this.sessionGrossRevenueVnd,
+      portMaintenanceFeeVnd: this.sessionMaintenanceFeeVnd,
+      portMaintenanceFeeRate: this.sessionMaintenanceFeeRate,
       supplyCostVnd: this.tripSupplyCostVnd,
-      netProfitVnd: this.sessionGrossRevenueVnd - this.tripSupplyCostVnd,
+      netProfitVnd:
+        this.sessionGrossRevenueVnd - this.sessionMaintenanceFeeVnd - this.tripSupplyCostVnd,
       bySpeciesKg: { ...this.sessionSoldBySpecies },
       newSpeciesNames: Array.from(this.tripNewSpecies),
       newRecordLabels: this.tripNewRecords.slice(0, 4),
@@ -300,6 +309,8 @@ export class ProgressionSystem {
     this.sessionSoldKg = 0;
     this.sessionWeightedFreshness = 0;
     this.sessionGrossRevenueVnd = 0;
+    this.sessionMaintenanceFeeVnd = 0;
+    this.sessionMaintenanceFeeRate = 0;
     this.sessionSoldBySpecies = { ca_com: 0, ca_nuc: 0, ca_trich: 0, ca_ngu: 0 };
   }
 

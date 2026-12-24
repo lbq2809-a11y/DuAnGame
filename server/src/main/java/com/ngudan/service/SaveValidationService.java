@@ -22,7 +22,8 @@ public class SaveValidationService {
     public static final long INITIAL_MONEY_VND = 3_000_000L;
     private static final int MAX_SAVE_BYTES = 64 * 1024;
     private static final long MAX_REASONABLE_MONEY = 100_000_000_000L; // 100 billion VND sanity cap
-    private static final List<String> UPGRADE_KEYS = List.of("engine", "lights", "net", "hold", "sonarFuel");
+    private static final List<String> CORE_UPGRADE_KEYS = List.of("engine", "hold", "sonar");
+    private static final List<String> AUX_UPGRADE_KEYS = List.of("lights", "net");
 
     @Inject
     ObjectMapper objectMapper;
@@ -45,9 +46,10 @@ public class SaveValidationService {
 
         ObjectNode upgrades = root.putObject("upgrades");
         upgrades.put("engine", 1);
+        upgrades.put("hold", 1);
+        upgrades.put("sonar", 1);
         upgrades.put("lights", 1);
         upgrades.put("net", 1);
-        upgrades.put("hold", 1);
         upgrades.put("sonarFuel", 1);
 
         ObjectNode cargo = root.putObject("cargo");
@@ -128,19 +130,38 @@ public class SaveValidationService {
             throw new IllegalArgumentException("Tài nguyên tàu không hợp lệ.");
         }
 
-        // 3. Upgrade levels must each be integer in [1..4]
-        JsonNode upgrades = root.get("upgrades");
-        if (upgrades == null || !upgrades.isObject()) {
-            throw new IllegalArgumentException("Thiếu thông tin cấp nâng cấp tàu (upgrades).");
+        // 3. Upgrade levels: backward-compatible validation (core engine/hold/sonar in [1..5], aux lights/net in [1..4])
+        JsonNode upgradesNode = root.get("upgrades");
+        if (upgradesNode != null && !upgradesNode.isObject()) {
+            throw new IllegalArgumentException("Thông tin cấp nâng cấp tàu (upgrades) không hợp lệ.");
         }
-        for (String key : UPGRADE_KEYS) {
-            JsonNode lvlNode = upgrades.get(key);
-            if (lvlNode == null || !lvlNode.isIntegralNumber()) {
-                throw new IllegalArgumentException("Cấp nâng cấp '" + key + "' không hợp lệ.");
+        if (upgradesNode != null) {
+            for (String key : CORE_UPGRADE_KEYS) {
+                JsonNode lvlNode = upgradesNode.get(key);
+                if (lvlNode == null && "sonar".equals(key)) {
+                    lvlNode = upgradesNode.get("sonarFuel");
+                }
+                if (lvlNode != null) {
+                    if (!lvlNode.isIntegralNumber()) {
+                        throw new IllegalArgumentException("Cấp nâng cấp '" + key + "' không hợp lệ.");
+                    }
+                    int lvl = lvlNode.asInt();
+                    if (lvl < 1 || lvl > 5) {
+                        throw new IllegalArgumentException("Cấp nâng cấp '" + key + "' phải nằm trong khoảng 1..5.");
+                    }
+                }
             }
-            int lvl = lvlNode.asInt();
-            if (lvl < 1 || lvl > 4) {
-                throw new IllegalArgumentException("Cấp nâng cấp '" + key + "' phải nằm trong khoảng 1..4.");
+            for (String key : AUX_UPGRADE_KEYS) {
+                JsonNode lvlNode = upgradesNode.get(key);
+                if (lvlNode != null) {
+                    if (!lvlNode.isIntegralNumber()) {
+                        throw new IllegalArgumentException("Cấp nâng cấp '" + key + "' không hợp lệ.");
+                    }
+                    int lvl = lvlNode.asInt();
+                    if (lvl < 1 || lvl > 4) {
+                        throw new IllegalArgumentException("Cấp nâng cấp '" + key + "' phải nằm trong khoảng 1..4.");
+                    }
+                }
             }
         }
 

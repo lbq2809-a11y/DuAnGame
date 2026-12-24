@@ -113,6 +113,23 @@ export function TripSummaryModal({
                 +{formatVnd(summary.grossRevenueVnd)}
               </span>
             </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-300">
+                Phí bến bãi &amp; bảo dưỡng máy{' '}
+                <span className="text-[10px] text-slate-400">
+                  ({summary.portMaintenanceFeeRate > 0 ? '4%' : 'Miễn phí cấp 1'})
+                </span>
+              </span>
+              <span
+                className={`shrink-0 font-mono font-semibold tabular-nums ${
+                  summary.portMaintenanceFeeVnd > 0 ? 'text-amber-300' : 'text-emerald-300'
+                }`}
+              >
+                {summary.portMaintenanceFeeVnd > 0
+                  ? `-${formatVnd(summary.portMaintenanceFeeVnd)}`
+                  : '0 đ'}
+              </span>
+            </div>
             <div className="flex items-center justify-between">
               <span className="text-slate-300">Chi phí tiếp tế chuyến này (dầu/đá/sửa)</span>
               <span className="font-mono font-semibold text-rose-300 tabular-nums">

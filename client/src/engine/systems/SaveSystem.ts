@@ -54,13 +54,14 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
-function sanitizeLevel(v: unknown): UpgradeLevel {
+function sanitizeLevel(v: unknown, maxLevel: 4 | 5 = 5): UpgradeLevel {
   if (!isFiniteNumber(v)) return 1;
   const r = Math.round(v);
   if (r <= 1) return 1;
   if (r === 2) return 2;
   if (r === 3) return 3;
-  return 4;
+  if (r === 4 || maxLevel === 4) return 4;
+  return 5;
 }
 
 /** Verifies restored coordinates aren't stuck inside Lạch Quèn piers, breakwater, or headland. */
@@ -116,12 +117,14 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
     const rawUpgrades = (obj.upgrades && typeof obj.upgrades === 'object'
       ? obj.upgrades
       : DEFAULT_UPGRADE_LEVELS) as Record<string, unknown>;
+    const resolvedSonar = sanitizeLevel(rawUpgrades.sonar ?? rawUpgrades.sonarFuel, 5);
     const upgrades: UpgradeLevels = {
-      engine: sanitizeLevel(rawUpgrades.engine),
-      lights: sanitizeLevel(rawUpgrades.lights),
-      net: sanitizeLevel(rawUpgrades.net),
-      hold: sanitizeLevel(rawUpgrades.hold),
-      sonarFuel: sanitizeLevel(rawUpgrades.sonarFuel),
+      engine: sanitizeLevel(rawUpgrades.engine, 5),
+      hold: sanitizeLevel(rawUpgrades.hold, 5),
+      sonar: resolvedSonar,
+      lights: sanitizeLevel(rawUpgrades.lights, 4),
+      net: sanitizeLevel(rawUpgrades.net, 4),
+      sonarFuel: resolvedSonar,
     };
 
     const rawCargo = (obj.cargo && typeof obj.cargo === 'object'

@@ -1681,7 +1681,41 @@ export class AudioSystem {
     if (kind === 'sell') {
       this.playSoftBellNotes([587.33, 739.99, 880.0], 0.075, 0.13);
     } else if (kind === 'upgrade') {
-      this.playSoftBellNotes([392.0, 523.25, 659.25, 783.99], 0.085, 0.17);
+      // Crisp mechanical shipyard ratchet double-clank followed by celebratory rising bell fanfare
+      if (this.whiteBuf) {
+        for (let i = 0; i < 2; i++) {
+          const t = now + i * 0.085;
+          const clank = ctx.createBufferSource();
+          clank.buffer = this.whiteBuf;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = 1750 + i * 520;
+          bp.Q.value = 3.2;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, t);
+          g.gain.linearRampToValueAtTime(0.24, t + 0.008);
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+          clank.connect(bp);
+          bp.connect(g);
+          g.connect(this.sfxBus);
+          clank.start(t, Math.random() * 1.2, 0.07);
+        }
+      }
+      const notes = [392.0, 523.25, 659.25, 783.99];
+      notes.forEach((f, idx) => {
+        const t = now + 0.14 + idx * 0.075;
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.value = f;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.17, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+        osc.connect(g);
+        g.connect(this.sfxBus!);
+        osc.start(t);
+        osc.stop(t + 0.38);
+      });
     } else if (kind === 'fuel' && this.pinkBuf) {
       // Smooth liquid diesel gurgle fill
       const src = ctx.createBufferSource();

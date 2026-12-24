@@ -103,6 +103,7 @@ export function PortOverlay({
   onResetProgress,
 }: PortOverlayProps) {
   const [activeTab, setActiveTab] = useState<PortTab>('market');
+  const [showAuxUpgrades, setShowAuxUpgrades] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
@@ -133,7 +134,16 @@ export function PortOverlay({
       subtotal,
     };
   });
-  const totalSellAllVnd = speciesRows.reduce((acc, r) => acc + r.subtotal, 0);
+  const totalSellAllGrossVnd = speciesRows.reduce((acc, r) => acc + r.subtotal, 0);
+  const sellAllMaintenanceFeeVnd =
+    economy.portMaintenanceFeeRate > 0
+      ? Math.round(totalSellAllGrossVnd * economy.portMaintenanceFeeRate)
+      : 0;
+  const totalSellAllNetVnd = Math.max(0, totalSellAllGrossVnd - sellAllMaintenanceFeeVnd);
+
+  const coreUpgrades = upgrades.filter((u) => u.isCore);
+  const auxUpgrades = upgrades.filter((u) => !u.isCore);
+  const repairSurchargePct = Math.round(Math.max(0, economy.repairCostMultiplier - 1) * 100);
 
   // Resupply & Repair exact cost calculations
   const missingFuel = Math.max(0, economy.maxFuelLiters - economy.fuelLiters);
@@ -151,7 +161,11 @@ export function PortOverlay({
 
   return (
     <div className="safe-modal-backdrop pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm">
-      <div className="flex max-h-[85dvh] w-[92vw] max-w-2xl flex-col overflow-hidden rounded-2xl border border-sky-400/30 bg-slate-950/95 text-slate-100 shadow-2xl">
+      <div
+        className={`flex max-h-[85dvh] w-[92vw] flex-col overflow-hidden rounded-2xl border border-sky-400/30 bg-slate-950/95 text-slate-100 shadow-2xl ${
+          activeTab === 'upgrades' ? 'max-w-lg' : 'max-w-lg md:max-w-2xl'
+        }`}
+      >
         {/* Sticky Header */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-sky-950/45 px-3 py-2 md:px-5 md:py-3">
           <div className="min-w-0">
@@ -266,7 +280,7 @@ export function PortOverlay({
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            Xưởng nâng cấp
+            🔧 Xưởng Tàu
           </button>
         </div>
 
@@ -432,23 +446,37 @@ export function PortOverlay({
                 </div>
               </div>
 
-              {/* Sell All CTA */}
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <span className="text-[11px] text-slate-400">
-                  Giá chợ biến động vào 06:00 mỗi sáng (hoặc mỗi 4 phút thực tế).
-                </span>
+              {/* Port Maintenance Fee Transparency & Sell All CTA */}
+              <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-slate-900/65 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5 text-[11px]">
+                  <div className="text-slate-300">
+                    Phí bến bãi &amp; bảo dưỡng máy:{' '}
+                    {economy.portMaintenanceFeeRate > 0 ? (
+                      <span className="font-mono font-semibold text-amber-300 tabular-nums">
+                        4%{hold.usedKg > 0 ? ` (-${formatVnd(sellAllMaintenanceFeeVnd)})` : ''}
+                      </span>
+                    ) : (
+                      <span className="font-semibold text-emerald-300">
+                        Miễn phí 0 đ (Tân thủ Cấp 1)
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Giá chợ biến động vào 06:00 mỗi sáng (hoặc mỗi 4 phút thực tế).
+                  </div>
+                </div>
                 <button
                   type="button"
                   disabled={hold.usedKg <= 0}
                   onClick={onSellAllFish}
-                  className={`rounded-xl border px-4 py-2 text-xs font-bold transition ${
+                  className={`shrink-0 rounded-xl border px-4 py-2 text-xs font-bold transition ${
                     hold.usedKg > 0
                       ? 'cursor-pointer border-emerald-300/80 bg-emerald-500/85 text-slate-950 shadow-lg shadow-emerald-500/25 hover:bg-emerald-400'
                       : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
                   }`}
                 >
                   {hold.usedKg > 0
-                    ? `Bán toàn bộ hầm cá (+${formatVnd(totalSellAllVnd)})`
+                    ? `Bán toàn bộ (+${formatVnd(totalSellAllNetVnd)})`
                     : 'Hầm cá đang trống'}
                 </button>
               </div>
@@ -575,11 +603,16 @@ export function PortOverlay({
                 <div className="mb-2 flex items-center justify-between">
                   <div>
                     <div className="text-sm font-bold text-amber-200">🔧 Xưởng sửa chữa thân tàu</div>
-                    <div className="text-[11px] text-slate-400">
-                      Chi phí:{' '}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                      <span>Chi phí:</span>
                       <span className="font-mono text-slate-200">
                         {formatVnd(economy.repairPricePerPct)} / 1% hư hại
                       </span>
+                      {repairSurchargePct > 0 && (
+                        <span className="rounded border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                          +{repairSurchargePct}% cấp tàu TB {economy.averageShipLevel.toFixed(1)}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div
@@ -627,39 +660,100 @@ export function PortOverlay({
           )}
 
           {activeTab === 'upgrades' && (
-            <div className="space-y-2.5">
-              {upgrades.map((u) => {
-                const canAfford =
-                  !u.isMaxed && u.nextCostVnd !== null && economy.moneyVnd >= u.nextCostVnd;
-
-                return (
+            <div className="space-y-3">
+              {/* Compact Shipyard Fleet Economy Strip */}
+              <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-950/20 px-2.5 py-2 text-center text-[10px]">
+                <div>
+                  <div className="text-slate-400">Cấp tàu TB</div>
+                  <div className="font-mono text-xs font-bold text-emerald-300 tabular-nums">
+                    {economy.averageShipLevel.toFixed(1)} / 5.0
+                  </div>
+                </div>
+                <div className="border-x border-white/10">
+                  <div className="text-slate-400">Hệ số sửa vỏ</div>
                   <div
-                    key={u.id}
-                    className="rounded-xl border border-white/10 bg-slate-900/75 p-3.5 transition hover:border-white/20"
+                    className={`font-mono text-xs font-bold tabular-nums ${
+                      repairSurchargePct > 0 ? 'text-amber-300' : 'text-slate-200'
+                    }`}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <span className="text-sm font-bold text-white">{u.name}</span>
-                          <span className="font-mono text-[11px] font-semibold text-emerald-300">
-                            Cấp {u.level} / {u.maxLevel}
-                          </span>
-                          {/* 4-segment visual level meter */}
-                          <div className="flex items-center gap-1">
-                            {[1, 2, 3, 4].map((seg) => (
-                              <span
-                                key={seg}
-                                className={`h-1.5 w-5 rounded-full ${
-                                  seg <= u.level ? 'bg-emerald-400' : 'bg-slate-700'
+                    {repairSurchargePct > 0 ? `+${repairSurchargePct}%` : 'Chuẩn (0%)'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Phí bến bãi</div>
+                  <div
+                    className={`font-mono text-xs font-bold tabular-nums ${
+                      economy.portMaintenanceFeeRate > 0 ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {economy.portMaintenanceFeeRate > 0 ? '4% bán cá' : 'Miễn phí'}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3 Core Shipyard Upgrades (Lv 1 -> Lv 5) */}
+              <div className="space-y-2.5">
+                {coreUpgrades.map((u) => {
+                  const canAfford =
+                    !u.isMaxed && u.nextCostVnd !== null && economy.moneyVnd >= u.nextCostVnd;
+                  const segments = Array.from({ length: u.maxLevel }, (_, idx) => idx + 1);
+
+                  return (
+                    <div
+                      key={u.id}
+                      className="rounded-xl border border-white/15 bg-slate-900/80 p-3 transition hover:border-emerald-400/35"
+                    >
+                      <div className="flex flex-col gap-2.5">
+                        {/* Top row: Name + 1-5 level bar + Upgrade CTA */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-white">
+                                {u.icon} {u.name}
+                              </span>
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                                Cấp {u.level}/{u.maxLevel}
+                              </span>
+                            </div>
+                            {/* 5-segment progress meter */}
+                            <div className="flex items-center gap-1">
+                              {segments.map((seg) => (
+                                <span
+                                  key={seg}
+                                  className={`h-1.5 flex-1 max-w-[34px] rounded-full transition-colors ${
+                                    seg <= u.level ? 'bg-emerald-400' : 'bg-slate-700/90'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0">
+                            {u.isMaxed ? (
+                              <span className="inline-block rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300">
+                                ✓ TỐI ĐA
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!canAfford}
+                                onClick={() => onPurchaseUpgrade(u.id)}
+                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold tabular-nums transition ${
+                                  canAfford
+                                    ? 'cursor-pointer border-emerald-300/80 bg-emerald-500/90 text-slate-950 shadow-md shadow-emerald-500/20 hover:bg-emerald-400'
+                                    : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
                                 }`}
-                              />
-                            ))}
+                              >
+                                Nâng cấp · {formatVnd(u.nextCostVnd ?? 0)}
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        <div className="text-[11px] text-slate-400">{u.subtitle}</div>
+                        <div className="text-[11px] leading-snug text-slate-400">{u.subtitle}</div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/10 bg-slate-950/65 px-2.5 py-1.5 font-mono text-[11px] tabular-nums">
+                        {/* Before -> After Live Stats */}
+                        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/10 bg-slate-950/75 px-2.5 py-1.5 font-mono text-[11px] tabular-nums">
                           <span className="text-sky-200">{u.currentStatsText}</span>
                           {u.nextStatsText && (
                             <>
@@ -670,32 +764,110 @@ export function PortOverlay({
                             </>
                           )}
                         </div>
-                      </div>
 
-                      <div className="flex shrink-0 items-center self-center">
-                        {u.isMaxed ? (
-                          <span className="rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-300">
-                            ✓ ĐÃ TỐI ĐA
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={!canAfford}
-                            onClick={() => onPurchaseUpgrade(u.id)}
-                            className={`rounded-lg border px-3 py-1.5 text-xs font-bold tabular-nums transition ${
-                              canAfford
-                                ? 'cursor-pointer border-emerald-300/80 bg-emerald-500/85 text-slate-950 shadow-md shadow-emerald-500/20 hover:bg-emerald-400'
-                                : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
-                            }`}
-                          >
-                            Nâng cấp ({formatVnd(u.nextCostVnd ?? 0)})
-                          </button>
+                        {/* Milestone Unlocks (e.g. Radar Lv 3 Gold High-Value & Lv 5 Deep Offshore) */}
+                        {u.milestoneHints.length > 0 && (
+                          <div className="space-y-1 pt-0.5">
+                            {u.milestoneHints.map((m) => (
+                              <div
+                                key={m.level}
+                                className={`flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10px] leading-snug ${
+                                  m.unlocked
+                                    ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
+                                    : 'border-amber-400/20 bg-amber-500/5 text-amber-200/85'
+                                }`}
+                              >
+                                <span className="shrink-0">{m.unlocked ? '✅' : '🔒'}</span>
+                                <span>{m.text}</span>
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+
+              {/* Collapsible Auxiliary Fishing Gear (Lights & Purse-Seine Net) for full backward compatibility */}
+              {auxUpgrades.length > 0 && (
+                <div className="border-t border-white/10 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAuxUpgrades((prev) => !prev)}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-white/10 bg-slate-900/60 px-3 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:border-white/20 hover:text-white"
+                  >
+                    <span>⚙️ Thiết bị đánh bắt phụ trợ (Đèn cao áp &amp; Lưới vây)</span>
+                    <span>{showAuxUpgrades ? '▲' : '▼'}</span>
+                  </button>
+
+                  {showAuxUpgrades && (
+                    <div className="mt-2 space-y-2">
+                      {auxUpgrades.map((u) => {
+                        const canAfford =
+                          !u.isMaxed && u.nextCostVnd !== null && economy.moneyVnd >= u.nextCostVnd;
+                        const segments = Array.from({ length: u.maxLevel }, (_, idx) => idx + 1);
+                        return (
+                          <div
+                            key={u.id}
+                            className="rounded-xl border border-white/10 bg-slate-900/70 p-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-bold text-white">
+                                    {u.icon} {u.name}
+                                  </span>
+                                  <span className="font-mono text-[10px] font-semibold text-sky-300">
+                                    Cấp {u.level}/{u.maxLevel}
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    {segments.map((seg) => (
+                                      <span
+                                        key={seg}
+                                        className={`h-1 w-3.5 rounded-full ${
+                                          seg <= u.level ? 'bg-sky-400' : 'bg-slate-700'
+                                        }`}
+                                      />
+                                    ))}
+                                  </div>
+                                </div>
+                                <div className="font-mono text-[10px] text-slate-300 tabular-nums">
+                                  <span>{u.currentStatsText}</span>
+                                  {u.nextStatsText && (
+                                    <>
+                                      <span className="mx-1 text-amber-300">→</span>
+                                      <span className="text-emerald-300">{u.nextStatsText}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              {u.isMaxed ? (
+                                <span className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-300">
+                                  ✓ TỐI ĐA
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={!canAfford}
+                                  onClick={() => onPurchaseUpgrade(u.id)}
+                                  className={`rounded-lg border px-2.5 py-1 text-[10px] font-bold tabular-nums transition ${
+                                    canAfford
+                                      ? 'cursor-pointer border-sky-300/80 bg-sky-500/85 text-slate-950 hover:bg-sky-400'
+                                      : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                                  }`}
+                                >
+                                  {formatVnd(u.nextCostVnd ?? 0)}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

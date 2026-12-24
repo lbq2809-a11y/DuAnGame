@@ -6,6 +6,7 @@ import type {
   FishSpeciesId,
   PurseSeinePhase,
   PurseSeineTelemetry,
+  UpgradeLevel,
 } from '../../types/environment';
 import type { BoatVisualRig } from '../entities/BoatModel';
 import type { FishPolygonCatchResult, FishSystem } from '../entities/FishSystem';
@@ -170,6 +171,7 @@ export class PurseSeineSystem {
   private maxNetMeters = DEFAULT_MAX_NET_METERS;
   private haulDurationSec = DEFAULT_HAULING_DURATION_SEC;
   private catchRetentionBonus = 0;
+  private sonarLevel: UpgradeLevel = 1;
   private deployedMeters = 0;
   private distanceToHeadBuoy = 0;
   private canClose = false;
@@ -465,7 +467,7 @@ export class PurseSeineSystem {
     // Deploy Floating Light Buoy (Phao Đèn Giữ Cá) if lights are ON or a fish school is nearby (< 55m)
     const bx = this.boatController.state.x;
     const bz = this.boatController.state.z;
-    const nearestPos = this.fishSystem.getNearestSchoolWorldPosition(bx, bz, 55);
+    const nearestPos = this.fishSystem.getNearestSchoolWorldPosition(bx, bz, 55, this.sonarLevel);
 
     if (nearestPos || boatLightPower > 0.2) {
       if (nearestPos) {
@@ -518,6 +520,7 @@ export class PurseSeineSystem {
       bx,
       bz,
       this.catchRetentionBonus,
+      this.sonarLevel,
     );
 
     this.phase = 'CLOSING';
@@ -545,11 +548,13 @@ export class PurseSeineSystem {
     haulDurationSec: number,
     catchRetentionBonus: number,
     holdCapacityKg: number,
+    sonarLevel: UpgradeLevel = 1,
   ): void {
     this.maxNetMeters = Math.min(ABSOLUTE_MAX_NET_METERS, Math.max(120, maxNetMeters));
     this.haulDurationSec = Math.max(1.5, haulDurationSec);
     this.catchRetentionBonus = THREE.MathUtils.clamp(catchRetentionBonus, 0, 0.35);
     this.hold.capacityKg = Math.max(1000, holdCapacityKg);
+    this.sonarLevel = sonarLevel;
     this.recomputeHoldTotal();
   }
 

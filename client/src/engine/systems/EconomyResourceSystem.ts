@@ -64,6 +64,13 @@ export interface EconomyStepResult {
   triggerHullFailureRescue: boolean;
 }
 
+export interface FishSaleSettlement {
+  grossRevenueVnd: number;
+  maintenanceFeeVnd: number;
+  maintenanceFeeRate: number;
+  netRevenueVnd: number;
+}
+
 function formatVndShort(amount: number): string {
   return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
 }
@@ -84,9 +91,15 @@ export class EconomyResourceSystem {
   private iceKg = DEFAULT_MAX_ICE_KG;
   private maxIceKg = DEFAULT_MAX_ICE_KG;
   private iceMeltMult = 1.0;
+  private freshnessDecayMult = 1.0;
+  private chilledFreshnessFloor = 82;
   private freshnessPct = 100;
 
   private hullPct = 100;
+  private hullRepairCostMult = 1.0;
+  private portMaintenanceFeeRate = 0;
+  private totalCoreUpgradeLevel = 3;
+  private averageShipLevel = 1.0;
   private impactDamageCooldown = 0;
 
   private marketQuotes: Record<FishSpeciesId, SpeciesMarketQuote>;
@@ -275,11 +288,17 @@ export class EconomyResourceSystem {
 
       if (input.holdUsedKg > 0) {
         if (this.iceKg > 0) {
-          // Chilled with ice: extremely slow decay, preserved cleanly in 90%–100% range
-          this.freshnessPct = Math.max(90, this.freshnessPct - 0.015 * dt);
+          // Chilled with ice: Cold Hold upgrades reduce freshness decay (-12%/level) & raise floor (>= 85% from Lv2+)
+          this.freshnessPct = Math.max(
+            this.chilledFreshnessFloor,
+            this.freshnessPct - 0.038 * this.freshnessDecayMult * dt,
+          );
         } else {
-          // No ice left! Freshness drops noticeably (~0.8%/s down to 25%)
-          this.freshnessPct = Math.max(25, this.freshnessPct - 0.8 * dt);
+          // No ice left! Freshness drops noticeably, slowed by Cold Hold insulation (-12%/level)
+          this.freshnessPct = Math.max(
+            25,
+            this.freshnessPct - 0.8 * this.freshnessDecayMult * dt,
+          );
           if (!this.iceEmptyWarned) {
             this.iceEmptyWarned = true;
             this.emitAlert(
@@ -449,42 +468,87 @@ export class EconomyResourceSystem {
     return Math.round(quote.currentPriceVnd * this.getFreshnessPriceMultiplier());
   }
 
-  /** Sells a single species quantity from the Fish Hold and credits VND. */
-  public creditFishSale(speciesId: FishSpeciesId, soldKg: number, remainingHoldKg: number): number {
-    if (soldKg <= 0) return 0;
+  /** Effective hull repair cost per 1% damage (+15% per average ship upgrade level). */
+  public getEffectiveRepairPricePerPct(): number {
+    return Math.round(REPAIR_PRICE_PER_PCT * this.hullRepairCostMult);
+  }
+
+  /** Sells a single species quantity from the Fish Hold and credits net VND (after 4% dock/engine fee if total levels > 3). */
+  public creditFishSale(
+    speciesId: FishSpeciesId,
+    soldKg: number,
+    remainingHoldKg: number,
+  ): FishSaleSettlement {
+    if (soldKg <= 0) {
+      return {
+        grossRevenueVnd: 0,
+        maintenanceFeeVnd: 0,
+        maintenanceFeeRate: this.portMaintenanceFeeRate,
+        netRevenueVnd: 0,
+      };
+    }
     const unitPrice = this.getEffectiveUnitPrice(speciesId);
-    const revenue = Math.round(soldKg * unitPrice);
-    this.moneyVnd += revenue;
+    const grossRevenueVnd = Math.round(soldKg * unitPrice);
+    const maintenanceFeeVnd =
+      this.portMaintenanceFeeRate > 0 ? Math.round(grossRevenueVnd * this.portMaintenanceFeeRate) : 0;
+    const netRevenueVnd = Math.max(0, grossRevenueVnd - maintenanceFeeVnd);
+
+    this.moneyVnd += netRevenueVnd;
     if (remainingHoldKg <= 0) {
       this.freshnessPct = 100;
     }
+    const feeNote =
+      maintenanceFeeVnd > 0 ? ` (đã trừ phí bến bãi 4%: -${formatVndShort(maintenanceFeeVnd)})` : '';
     this.emitAlert(
       'success',
-      `Đã bán ${soldKg.toLocaleString('vi-VN')} kg ${SPECIES_LABELS[speciesId]} thu về +${formatVndShort(revenue)}!`,
+      `Đã bán ${soldKg.toLocaleString('vi-VN')} kg ${SPECIES_LABELS[speciesId]} thu về +${formatVndShort(netRevenueVnd)}${feeNote}!`,
     );
-    return revenue;
+    return {
+      grossRevenueVnd,
+      maintenanceFeeVnd,
+      maintenanceFeeRate: this.portMaintenanceFeeRate,
+      netRevenueVnd,
+    };
   }
 
-  /** Sells the entire Fish Hold and credits total VND. */
-  public creditSellAllFish(soldBySpecies: Record<FishSpeciesId, number>): number {
+  /** Sells the entire Fish Hold and credits net VND (after 4% dock/engine fee if total levels > 3). */
+  public creditSellAllFish(soldBySpecies: Record<FishSpeciesId, number>): FishSaleSettlement {
     let totalKg = 0;
-    let totalRevenue = 0;
+    let grossRevenueVnd = 0;
     for (const sp of SPECIES_ORDER) {
       const kg = soldBySpecies[sp];
       if (kg > 0) {
         totalKg += kg;
-        totalRevenue += Math.round(kg * this.getEffectiveUnitPrice(sp));
+        grossRevenueVnd += Math.round(kg * this.getEffectiveUnitPrice(sp));
       }
     }
-    if (totalKg <= 0) return 0;
+    if (totalKg <= 0) {
+      return {
+        grossRevenueVnd: 0,
+        maintenanceFeeVnd: 0,
+        maintenanceFeeRate: this.portMaintenanceFeeRate,
+        netRevenueVnd: 0,
+      };
+    }
 
-    this.moneyVnd += totalRevenue;
+    const maintenanceFeeVnd =
+      this.portMaintenanceFeeRate > 0 ? Math.round(grossRevenueVnd * this.portMaintenanceFeeRate) : 0;
+    const netRevenueVnd = Math.max(0, grossRevenueVnd - maintenanceFeeVnd);
+
+    this.moneyVnd += netRevenueVnd;
     this.freshnessPct = 100;
+    const feeNote =
+      maintenanceFeeVnd > 0 ? ` (phí bến bãi 4%: -${formatVndShort(maintenanceFeeVnd)})` : '';
     this.emitAlert(
       'success',
-      `Chốt đơn toàn bộ ${totalKg.toLocaleString('vi-VN')} kg cá — Thu về +${formatVndShort(totalRevenue)}!`,
+      `Chốt đơn toàn bộ ${totalKg.toLocaleString('vi-VN')} kg cá — Thực nhận +${formatVndShort(netRevenueVnd)}${feeNote}!`,
     );
-    return totalRevenue;
+    return {
+      grossRevenueVnd,
+      maintenanceFeeVnd,
+      maintenanceFeeRate: this.portMaintenanceFeeRate,
+      netRevenueVnd,
+    };
   }
 
   public buyFuel(amountLiters: number | 'full'): boolean {
@@ -537,7 +601,7 @@ export class EconomyResourceSystem {
     this.lastSupplySpendCostVnd = 0;
     const missingPct = Math.max(0, 100 - this.hullPct);
     if (missingPct < 0.5) return false;
-    const cost = Math.round(missingPct * REPAIR_PRICE_PER_PCT);
+    const cost = Math.round(missingPct * this.getEffectiveRepairPricePerPct());
     if (cost <= 0 || this.moneyVnd < cost) return false;
 
     this.moneyVnd -= cost;
@@ -560,28 +624,45 @@ export class EconomyResourceSystem {
     this.emitAlert('success', `🎁 Đã nhận thưởng "${label}": +${formatVndShort(clean)}!`);
   }
 
-  /** Applies tank capacities & efficiency multipliers from UpgradeSystem. */
+  /** Applies tank capacities, freshness efficiency & anti-inflation multipliers from UpgradeSystem. */
   public applyUpgrades(
     maxFuelLiters: number,
     maxIceKg: number,
     fuelBurnMult: number,
     iceMeltMult: number,
+    freshnessDecayMult = 1.0,
+    chilledFreshnessFloor = 82,
+    hullRepairCostMult = 1.0,
+    portMaintenanceFeeRate = 0,
+    totalCoreUpgradeLevel = 3,
+    averageShipLevel = 1.0,
   ): void {
     this.maxFuelLiters = Math.max(100, maxFuelLiters);
     this.maxIceKg = Math.max(100, maxIceKg);
     this.fuelBurnMult = THREE.MathUtils.clamp(fuelBurnMult, 0.4, 1.2);
     this.iceMeltMult = THREE.MathUtils.clamp(iceMeltMult, 0.3, 1.2);
+    this.freshnessDecayMult = THREE.MathUtils.clamp(freshnessDecayMult, 0.3, 1.2);
+    this.chilledFreshnessFloor = THREE.MathUtils.clamp(chilledFreshnessFloor, 80, 96);
+    this.hullRepairCostMult = THREE.MathUtils.clamp(hullRepairCostMult, 1.0, 2.5);
+    this.portMaintenanceFeeRate = THREE.MathUtils.clamp(portMaintenanceFeeRate, 0, 0.2);
+    this.totalCoreUpgradeLevel = Math.max(3, Math.round(totalCoreUpgradeLevel));
+    this.averageShipLevel = THREE.MathUtils.clamp(averageShipLevel, 1.0, 5.0);
     this.fuelLiters = Math.min(this.fuelLiters, this.maxFuelLiters);
     this.iceKg = Math.min(this.iceKg, this.maxIceKg);
   }
 
   /** Deducts upgrade cost from wallet and emits celebratory upgrade toast. */
-  public spendForUpgrade(costVnd: number, categoryName: string, newLevel: number): boolean {
+  public spendForUpgrade(
+    costVnd: number,
+    categoryName: string,
+    newLevel: number,
+    maxLevel = 5,
+  ): boolean {
     if (costVnd <= 0 || this.moneyVnd < costVnd) return false;
     this.moneyVnd -= costVnd;
     this.emitAlert(
       'success',
-      `Đã nâng cấp ${categoryName} lên Cấp ${newLevel}/4 (-${formatVndShort(costVnd)})!`,
+      `🔧 Đã nâng cấp ${categoryName} lên Cấp ${newLevel}/${maxLevel} (-${formatVndShort(costVnd)})!`,
     );
     return true;
   }
@@ -626,8 +707,14 @@ export class EconomyResourceSystem {
     this.maxIceKg = DEFAULT_MAX_ICE_KG;
     this.iceKg = DEFAULT_MAX_ICE_KG;
     this.iceMeltMult = 1.0;
+    this.freshnessDecayMult = 1.0;
+    this.chilledFreshnessFloor = 82;
     this.freshnessPct = 100;
     this.hullPct = 100;
+    this.hullRepairCostMult = 1.0;
+    this.portMaintenanceFeeRate = 0;
+    this.totalCoreUpgradeLevel = 3;
+    this.averageShipLevel = 1.0;
     this.impactDamageCooldown = 0;
     this.secondsSinceMarketRefresh = 0;
     this.prevTimeOfDayHours = timeOfDayHours;
@@ -666,7 +753,11 @@ export class EconomyResourceSystem {
       },
       fuelPricePerLiter: FUEL_PRICE_PER_LITER,
       icePricePerKg: ICE_PRICE_PER_KG,
-      repairPricePerPct: REPAIR_PRICE_PER_PCT,
+      repairPricePerPct: this.getEffectiveRepairPricePerPct(),
+      repairCostMultiplier: this.hullRepairCostMult,
+      portMaintenanceFeeRate: this.portMaintenanceFeeRate,
+      totalCoreUpgradeLevel: this.totalCoreUpgradeLevel,
+      averageShipLevel: this.averageShipLevel,
       rescueFeeVnd: RESCUE_FEE_VND,
       lastAlert: this.lastAlert,
     };

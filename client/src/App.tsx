@@ -112,6 +112,9 @@ const INITIAL_METRICS: EngineMetrics = {
     remoteBoats: [],
     nearestSchool: null,
     engineWarning: false,
+    sonarLevel: 1,
+    highValueHighlightUnlocked: false,
+    deepOffshoreDetectUnlocked: false,
   },
   purseSeine: {
     phase: 'IDLE',
@@ -181,6 +184,10 @@ const INITIAL_METRICS: EngineMetrics = {
     fuelPricePerLiter: 22_000,
     icePricePerKg: 2_500,
     repairPricePerPct: 25_000,
+    repairCostMultiplier: 1.0,
+    portMaintenanceFeeRate: 0,
+    totalCoreUpgradeLevel: 3,
+    averageShipLevel: 1.0,
     rescueFeeVnd: 400_000,
     lastAlert: null,
   },
@@ -1128,7 +1135,18 @@ export function App() {
         soldMap[speciesId] = Math.max(soldKg, res.data.soldKg);
         const remCargo = res.data.save.cargo.bySpeciesKg;
         const remainingKg = remCargo.ca_com + remCargo.ca_nuc + remCargo.ca_trich + remCargo.ca_ngu;
-        eng.recordOnlineSale(soldMap, res.data.deltaVnd, freshnessBefore, remainingKg, false);
+        const grossRev = res.data.grossRevenueVnd ?? res.data.deltaVnd;
+        const maintFee = res.data.maintenanceFeeVnd ?? 0;
+        const maintRate = res.data.maintenanceFeeRate ?? (maintFee > 0 ? 0.04 : 0);
+        eng.recordOnlineSale(
+          soldMap,
+          grossRev,
+          freshnessBefore,
+          remainingKg,
+          false,
+          maintFee,
+          maintRate,
+        );
         void pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
         eng.notifySystemAlert('success', res.data.message);
         setCloudSyncState('synced');
@@ -1154,7 +1172,18 @@ export function App() {
       const res = await economySellFish(session.token);
       if (res.ok && res.data.save) {
         eng.applyInPlaceEconomySave(res.data.save, 'sell');
-        eng.recordOnlineSale(soldBefore, res.data.deltaVnd, freshnessBefore, 0, true);
+        const grossRev = res.data.grossRevenueVnd ?? res.data.deltaVnd;
+        const maintFee = res.data.maintenanceFeeVnd ?? 0;
+        const maintRate = res.data.maintenanceFeeRate ?? (maintFee > 0 ? 0.04 : 0);
+        eng.recordOnlineSale(
+          soldBefore,
+          grossRev,
+          freshnessBefore,
+          0,
+          true,
+          maintFee,
+          maintRate,
+        );
         void pushCloudSave(session.token, eng.getCurrentSaveSnapshot());
         eng.notifySystemAlert('success', res.data.message);
         setCloudSyncState('synced');

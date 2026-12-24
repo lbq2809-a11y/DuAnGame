@@ -12,14 +12,36 @@ const RADAR_SIZE = 176;
 const HALF = RADAR_SIZE / 2;
 const INNER_RADIUS = HALF - 8;
 
-function getEchoColor(densityScore: number, alpha: number): string {
+function getEchoColor(
+  densityScore: number,
+  alpha: number,
+  isHighValue: boolean,
+  isDeepOffshore: boolean,
+  highValueUnlocked: boolean,
+): string {
+  // Sonar Lv 3+: High-value fish (Cá ngừ con, deep pelagic schools) glow vivid Gold/Amber-Orange
+  // strictly separated from emerald/teal regular small fish!
+  if (highValueUnlocked && isHighValue) {
+    if (isDeepOffshore || densityScore >= 0.72) {
+      return `rgba(249, 115, 22, ${alpha})`; // Vivid amber-orange high-value / deep pelagic echo
+    }
+    return `rgba(250, 204, 21, ${alpha})`; // Bright gold high-value echo
+  }
+  if (highValueUnlocked) {
+    // Small/common fish stay distinct cool emerald-teal green so gold/orange pops immediately
+    if (densityScore >= 0.72) {
+      return `rgba(45, 212, 191, ${alpha})`;
+    }
+    return `rgba(52, 211, 153, ${alpha})`;
+  }
+  // Sonar Lv 1-2: standard single-spectrum phosphor green/cyan echo (no value separation yet)
   if (densityScore >= 0.75) {
-    return `rgba(249, 115, 22, ${alpha})`; // Red-orange: dense & surfaced ready to net
+    return `rgba(74, 222, 128, ${alpha})`;
   }
   if (densityScore >= 0.48) {
-    return `rgba(250, 204, 21, ${alpha})`; // Yellow: gathering / medium density
+    return `rgba(52, 211, 153, ${alpha})`;
   }
-  return `rgba(52, 211, 153, ${alpha})`; // Emerald green: deeper / sparser school
+  return `rgba(45, 212, 191, ${alpha})`;
 }
 
 export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: SonarHUDProps) {
@@ -140,8 +162,9 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
       );
       ctx.stroke();
 
-      // 5. Fish school echo clouds (color-coded green -> yellow -> pulsing orange-red)
+      // 5. Fish school echo clouds (Lv 1-2: uniform phosphor green; Lv 3+: High-Value Gold/Orange; Lv 5: Deep Offshore rings)
       const pulse = 0.78 + 0.22 * Math.sin(elapsedSec * 7.5);
+      const hvUnlocked = Boolean(data.highValueHighlightUnlocked);
       for (let i = 0; i < data.schools.length; i++) {
         const sc = data.schools[i];
         // Heading-Up coordinates: +relRight -> +X, +relForward -> -Y (top of radar)
@@ -149,26 +172,71 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
         const py = HALF - sc.relForward * scale;
         const blobR = Math.max(5.5, sc.radius * scale * 1.25);
 
-        const isHot = sc.densityScore >= 0.75;
+        const isHv = Boolean(sc.isHighValue);
+        const isDeep = Boolean(sc.isDeepOffshore);
+        const isHot = (hvUnlocked && isHv) || sc.densityScore >= 0.75;
         const intensityMod = isHot ? pulse : 1.0;
 
         // Soft outer echo cloud
         const grad = ctx.createRadialGradient(px, py, 1, px, py, blobR * 1.35);
-        grad.addColorStop(0, getEchoColor(sc.densityScore, 0.85 * intensityMod));
-        grad.addColorStop(0.55, getEchoColor(sc.densityScore, 0.42 * intensityMod));
-        grad.addColorStop(1, getEchoColor(sc.densityScore, 0.0));
+        grad.addColorStop(
+          0,
+          getEchoColor(sc.densityScore, 0.88 * intensityMod, isHv, isDeep, hvUnlocked),
+        );
+        grad.addColorStop(
+          0.55,
+          getEchoColor(sc.densityScore, 0.44 * intensityMod, isHv, isDeep, hvUnlocked),
+        );
+        grad.addColorStop(0.99, getEchoColor(sc.densityScore, 0.0, isHv, isDeep, hvUnlocked));
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.arc(px, py, blobR * 1.35, 0, Math.PI * 2);
         ctx.fill();
 
-        // Crisp high-density core speck
-        ctx.fillStyle = isHot
-          ? `rgba(254, 215, 170, ${0.9 * intensityMod})`
-          : getEchoColor(sc.densityScore, 0.92);
-        ctx.beginPath();
-        ctx.arc(px, py, Math.max(2.2, blobR * 0.38), 0, Math.PI * 2);
-        ctx.fill();
+        // Crisp high-density core speck (distinct bright gold diamond core for High-Value fish at Lv 3+)
+        if (hvUnlocked && isHv) {
+          ctx.save();
+          ctx.strokeStyle = isDeep
+            ? `rgba(251, 146, 60, ${0.85 * pulse})`
+            : `rgba(250, 204, 21, ${0.82 * pulse})`;
+          ctx.lineWidth = isDeep ? 1.5 : 1.15;
+          ctx.beginPath();
+          ctx.arc(px, py, blobR + (isDeep ? 3.8 : 2.2), 0, Math.PI * 2);
+          ctx.stroke();
+
+          if (isDeep) {
+            const deepWave = (elapsedSec * 0.9) % 1.0;
+            ctx.strokeStyle = `rgba(249, 115, 22, ${(1 - deepWave) * 0.85})`;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(px, py, blobR + 4 + deepWave * 9, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.font = 'bold 7px ui-monospace, SFMono-Regular, monospace';
+            ctx.fillStyle = '#fed7aa';
+            ctx.textAlign = 'center';
+            ctx.fillText('SÂU', px, py - blobR - 4);
+          }
+
+          // Bright gold diamond center marker
+          const dr = Math.max(2.6, blobR * 0.42);
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.moveTo(px, py - dr);
+          ctx.lineTo(px + dr, py);
+          ctx.lineTo(px, py + dr);
+          ctx.lineTo(px - dr, py);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        } else {
+          ctx.fillStyle = isHot
+            ? `rgba(167, 243, 208, ${0.92 * intensityMod})`
+            : getEchoColor(sc.densityScore, 0.92, false, false, hvUnlocked);
+          ctx.beginPath();
+          ctx.arc(px, py, Math.max(2.2, blobR * 0.38), 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         // Starter easy-school pulsing guidance ring for quick first haul
         if (sc.isStarterTarget) {
@@ -515,10 +583,35 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
 
           {/* Compact Fishfinder Status Bar */}
           <div className={`border-t border-white/10 ${compact ? 'mt-1 space-y-0.5 pt-1 text-[10px]' : 'mt-2 space-y-1 pt-1.5 text-[11px]'}`}>
+            {sonar.highValueHighlightUnlocked && !compact && (
+              <div className="flex items-center justify-between text-[9px] text-slate-400">
+                <span className="font-mono font-semibold text-amber-300">
+                  Radar Lv.{sonar.sonarLevel}
+                  {sonar.deepOffshoreDetectUnlocked ? ' · Dò tầng sâu' : ' · Cá quý ★'}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-0.5 text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Nhỏ
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 text-amber-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    Quý
+                  </span>
+                </span>
+              </div>
+            )}
             {nearest ? (
               <>
                 <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-semibold text-teal-200">
+                  <span
+                    className={`truncate font-semibold ${
+                      sonar.highValueHighlightUnlocked && nearest.isHighValue
+                        ? 'text-amber-300'
+                        : 'text-teal-200'
+                    }`}
+                  >
+                    {sonar.highValueHighlightUnlocked && nearest.isHighValue ? '★ ' : ''}
                     {nearest.speciesName}
                   </span>
                   <span className="shrink-0 font-mono text-[10px] text-slate-300 tabular-nums">

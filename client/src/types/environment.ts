@@ -136,6 +136,10 @@ export interface SonarSchoolBlip {
   spooked: boolean;
   /** True for the guaranteed near-channel starter school when fish hold is empty */
   isStarterTarget?: boolean;
+  /** True for high-value pelagic species (Cá ngừ con, etc.) highlighted Gold/Orange at Sonar Lv 3+ */
+  isHighValue?: boolean;
+  /** True for deep offshore schools only detectable by Sonar Lv 5+ */
+  isDeepOffshore?: boolean;
 }
 
 export interface SonarBuoyBlip {
@@ -226,8 +230,16 @@ export interface SonarSnapshot {
     attractionLevel: number;
     count: number;
     spooked: boolean;
+    isHighValue?: boolean;
+    isDeepOffshore?: boolean;
   } | null;
   engineWarning: boolean;
+  /** Current Radar Sonar upgrade tier (1..5) */
+  sonarLevel: UpgradeLevel;
+  /** True from Sonar Lv 3+: high-value fish blips render in distinct gold/orange */
+  highValueHighlightUnlocked: boolean;
+  /** True at Sonar Lv 5: reveals deep offshore pelagic schools */
+  deepOffshoreDetectUnlocked: boolean;
 }
 
 export type PriceTrend = 'high' | 'stable' | 'low';
@@ -265,6 +277,14 @@ export interface EconomyTelemetry {
   fuelPricePerLiter: number;
   icePricePerKg: number;
   repairPricePerPct: number;
+  /** Anti-inflation hull repair multiplier: 1 + (averageShipLevel - 1) * 0.15 */
+  repairCostMultiplier: number;
+  /** Anti-inflation port & engine maintenance fee rate on fish sales (0 at Lv1 starter, 0.04 when total core levels > 3) */
+  portMaintenanceFeeRate: number;
+  /** Sum of core upgrade levels (engine + hold + sonar), range 3..15 */
+  totalCoreUpgradeLevel: number;
+  /** Average core ship level (1.0..5.0) */
+  averageShipLevel: number;
   rescueFeeVnd: number;
   lastAlert: GameAlertEvent | null;
 }
@@ -295,21 +315,39 @@ export interface RescueTelemetry {
   towFeeVnd: number;
 }
 
-export type UpgradeCategoryId = 'engine' | 'lights' | 'net' | 'hold' | 'sonarFuel';
-export type UpgradeLevel = 1 | 2 | 3 | 4;
+export type CoreUpgradeCategoryId = 'engine' | 'hold' | 'sonar';
+export type UpgradeCategoryId = 'engine' | 'hold' | 'sonar' | 'lights' | 'net' | 'sonarFuel';
+export type UpgradeLevel = 1 | 2 | 3 | 4 | 5;
 
-export type UpgradeLevels = Record<UpgradeCategoryId, UpgradeLevel>;
+export interface UpgradeLevels {
+  engine: UpgradeLevel;
+  hold: UpgradeLevel;
+  sonar: UpgradeLevel;
+  /** Auxiliary & backward-compatible fields */
+  lights: UpgradeLevel;
+  net: UpgradeLevel;
+  sonarFuel: UpgradeLevel;
+}
+
+export interface UpgradeMilestoneHint {
+  level: number;
+  text: string;
+  unlocked: boolean;
+}
 
 export interface UpgradeCardSnapshot {
   id: UpgradeCategoryId;
   name: string;
+  icon: string;
   subtitle: string;
+  isCore: boolean;
   level: UpgradeLevel;
-  maxLevel: 4;
+  maxLevel: 4 | 5;
   isMaxed: boolean;
   nextCostVnd: number | null;
   currentStatsText: string;
   nextStatsText: string | null;
+  milestoneHints: UpgradeMilestoneHint[];
 }
 
 export interface PlayerCareerStats {
@@ -494,6 +532,9 @@ export interface TripSummaryData {
   totalSoldKg: number;
   avgFreshnessPct: number;
   grossRevenueVnd: number;
+  /** Anti-inflation port & engine maintenance fee (0% for Lv1 starter, 4% when total core upgrade levels > 3) */
+  portMaintenanceFeeVnd: number;
+  portMaintenanceFeeRate: number;
   supplyCostVnd: number;
   netProfitVnd: number;
   bySpeciesKg: Record<FishSpeciesId, number>;

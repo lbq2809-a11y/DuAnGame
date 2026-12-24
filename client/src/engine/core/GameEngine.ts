@@ -15,6 +15,7 @@ import type {
   RescuePhase,
   TripSummaryData,
   UpgradeCategoryId,
+  UpgradeLevel,
   VhfChatMessage,
   WeatherStateId,
 } from '../../types/environment';
@@ -206,6 +207,7 @@ export class GameEngine {
   // Live upgraded gameplay parameters + Career stats & Auto-save tracking
   private activeLightGatherMult = 1.0;
   private activeSonarRange = 200;
+  private activeSonarLevel: UpgradeLevel = 1;
   private storageMode: 'offline' | 'cloud' = 'offline';
   private cloudSaveReady = true;
   private currentBoatCode = 'NA-90268-TS';
@@ -778,7 +780,7 @@ export class GameEngine {
       rudder: this.boatController.state.rudder,
       lightOn: this.fishingLightSystem.isOn,
       lightsLevel: levels.lights,
-      radarLevel: levels.sonarFuel,
+      radarLevel: levels.sonar,
       netState: ps.phase,
       netPoints,
       towingActive: this.isLocalTowingActive(),
@@ -1089,18 +1091,26 @@ export class GameEngine {
       s.haulDurationSec,
       s.catchRetentionBonus,
       s.fishCapacityKg,
+      s.sonarLevel,
     );
     this.economySystem.applyUpgrades(
       s.maxFuelLiters,
       s.iceCapacityKg,
       s.fuelBurnMult,
       s.iceMeltMult,
+      s.freshnessDecayMult,
+      s.chilledFreshnessFloor,
+      s.hullRepairCostMult,
+      s.portMaintenanceFeeRate,
+      s.totalCoreUpgradeLevel,
+      s.averageShipLevel,
     );
     if (this.boatRig.mounts.radarSpinner) {
       this.boatRig.mounts.radarSpinner.visible = s.showRoofRadar;
     }
     this.activeLightGatherMult = s.gatherSpeedMult;
     this.activeSonarRange = s.sonarRangeMeters;
+    this.activeSonarLevel = s.sonarLevel;
   }
 
   private placeBoatAndCamera(x: number, z: number, yaw: number): void {
@@ -1321,9 +1331,10 @@ export class GameEngine {
     if (this.disposed || !this.isDocked) return;
     const cost = this.upgradeSystem.getNextUpgradeCost(id);
     if (cost === null) return;
-    const nextLevel = this.upgradeSystem.getLevels()[id] + 1;
+    const nextLevel = this.upgradeSystem.getLevel(id) + 1;
+    const maxLevel = this.upgradeSystem.getMaxLevel(id);
     const name = this.upgradeSystem.getCategoryDisplayName(id);
-    if (!this.economySystem.spendForUpgrade(cost, name, nextLevel)) return;
+    if (!this.economySystem.spendForUpgrade(cost, name, nextLevel, maxLevel)) return;
 
     this.upgradeSystem.applyUpgradeLevelUp(id);
     this.applyAllUpgrades();
@@ -1360,8 +1371,8 @@ export class GameEngine {
     const soldKg = this.purseSeineSystem.removeSpeciesFromHold(speciesId);
     if (soldKg > 0) {
       const remainingKg = this.purseSeineSystem.getHoldState().usedKg;
-      const revenue = this.economySystem.creditFishSale(speciesId, soldKg, remainingKg);
-      this.stats.totalMoneyEarnedVnd += revenue;
+      const settlement = this.economySystem.creditFishSale(speciesId, soldKg, remainingKg);
+      this.stats.totalMoneyEarnedVnd += settlement.netRevenueVnd;
       this.audioSystem.playPortAction('sell');
 
       const soldMap: Record<FishSpeciesId, number> = {
@@ -1373,10 +1384,12 @@ export class GameEngine {
       soldMap[speciesId] = soldKg;
       const summary = this.progressionSystem.recordFishSale(
         soldMap,
-        revenue,
+        settlement.grossRevenueVnd,
         freshnessBefore,
         remainingKg,
         false,
+        settlement.maintenanceFeeVnd,
+        settlement.maintenanceFeeRate,
       );
       if (summary) {
         this.onTripSummary?.(summary);
@@ -1393,16 +1406,18 @@ export class GameEngine {
     if (hold.usedKg <= 0) return;
     const freshnessBefore = this.economySystem.getTelemetry().freshnessPct;
     const soldBySpecies = this.purseSeineSystem.clearHold();
-    const revenue = this.economySystem.creditSellAllFish(soldBySpecies);
-    this.stats.totalMoneyEarnedVnd += revenue;
+    const settlement = this.economySystem.creditSellAllFish(soldBySpecies);
+    this.stats.totalMoneyEarnedVnd += settlement.netRevenueVnd;
     this.audioSystem.playPortAction('sell');
 
     const summary = this.progressionSystem.recordFishSale(
       soldBySpecies,
-      revenue,
+      settlement.grossRevenueVnd,
       freshnessBefore,
       0,
       true,
+      settlement.maintenanceFeeVnd,
+      settlement.maintenanceFeeRate,
     );
     if (summary) {
       this.onTripSummary?.(summary);
@@ -1419,6 +1434,8 @@ export class GameEngine {
     freshnessBeforePct: number,
     remainingHoldKg: number,
     isSellAll: boolean,
+    maintenanceFeeVnd = 0,
+    maintenanceFeeRate = 0,
   ): void {
     if (this.disposed) return;
     const summary = this.progressionSystem.recordFishSale(
@@ -1427,6 +1444,8 @@ export class GameEngine {
       freshnessBeforePct,
       remainingHoldKg,
       isSellAll,
+      maintenanceFeeVnd,
+      maintenanceFeeRate,
     );
     if (summary) {
       this.onTripSummary?.(summary);
@@ -2003,6 +2022,7 @@ export class GameEngine {
       lightPower: this.fishingLightSystem.power,
       lightAttractionRadius: this.fishingLightSystem.effectiveRadius,
       lightGatherSpeedMult: this.activeLightGatherMult,
+      sonarLevel: this.activeSonarLevel,
       lightBuoy: this.purseSeineSystem.getLightBuoyState(),
       isDeployingNet: this.purseSeineSystem.isDeploying(),
       haulRing: this.purseSeineSystem.getHaulRingState(),
@@ -2127,7 +2147,7 @@ export class GameEngine {
     }
     const psAudio = this.purseSeineSystem.getTelemetry();
     const nearestSchoolForPing = this.sonarVisible
-      ? this.fishSystem.getNearestSchoolInfo(boatPose.x, boatPose.z, 92)
+      ? this.fishSystem.getNearestSchoolInfo(boatPose.x, boatPose.z, 92, this.activeSonarLevel)
       : null;
     this.audioSystem.update({
       dt,
@@ -2177,6 +2197,7 @@ export class GameEngine {
         this.purseSeineSystem.canCloseNet(),
         this.purseSeineSystem.getLightBuoyState(),
         this.activeSonarRange,
+        this.activeSonarLevel,
       );
       const onlineBlips = this.remoteBoatsManager.getSonarBlips(
         boatPose.x,

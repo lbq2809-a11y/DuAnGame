@@ -38,30 +38,31 @@ public class EconomyService {
             "ca_ngu", "Cá ngừ con"
     );
 
-    public static final int[] FISH_CAPACITY_BY_LEVEL = { 2000, 3500, 5500, 8000 };
-    public static final double[] ICE_CAPACITY_BY_LEVEL = { 400.0, 650.0, 950.0, 1300.0 };
-    public static final double[] FUEL_CAPACITY_BY_LEVEL = { 300.0, 450.0, 650.0, 900.0 };
+    public static final int[] FISH_CAPACITY_BY_LEVEL = { 2000, 3000, 4200, 5500, 7000 };
+    public static final double[] ICE_CAPACITY_BY_LEVEL = { 400.0, 550.0, 720.0, 920.0, 1150.0 };
+    public static final double[] FUEL_CAPACITY_BY_LEVEL = { 300.0, 400.0, 520.0, 680.0, 880.0 };
 
-    // Upgrade costs matching client/src/engine/systems/UpgradeSystem.ts 1:1
+    // Upgrade costs matching client/src/engine/systems/UpgradeSystem.ts 1:1 (Core Lv1->5: 2M/3.5M/6M/10M)
     private static final Map<String, long[]> UPGRADE_COSTS = Map.of(
-            "engine", new long[] { 0L, 4_500_000L, 12_500_000L, 28_000_000L },
+            "engine", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
+            "hold", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
+            "sonar", new long[] { 0L, 2_000_000L, 3_500_000L, 6_000_000L, 10_000_000L },
             "lights", new long[] { 0L, 4_000_000L, 11_500_000L, 26_000_000L },
-            "net", new long[] { 0L, 5_000_000L, 14_000_000L, 32_000_000L },
-            "hold", new long[] { 0L, 5_500_000L, 15_500_000L, 35_000_000L },
-            "sonarFuel", new long[] { 0L, 4_200_000L, 12_500_000L, 29_000_000L }
+            "net", new long[] { 0L, 5_000_000L, 14_000_000L, 32_000_000L }
     );
 
     private static final Map<String, String> UPGRADE_LABELS = Map.of(
-            "engine", "Động cơ Diesel",
+            "engine", "Động cơ",
+            "hold", "Hầm lạnh",
+            "sonar", "Radar Sonar",
             "lights", "Giàn đèn Cao áp",
-            "net", "Lưới Vây & Tời Kéo",
-            "hold", "Hầm Cá & Cách Nhiệt",
-            "sonarFuel", "Radar Sonar & Bình Dầu"
+            "net", "Lưới Vây & Tời Kéo"
     );
 
     private static final long FUEL_PRICE_PER_LITER = 22_000L;
     private static final long ICE_PRICE_PER_KG = 2_500L;
     private static final long REPAIR_PRICE_PER_PCT = 25_000L;
+    private static final double PORT_MAINTENANCE_FEE_RATE = 0.04;
     private static final long SEA_REFUEL_FEE_VND = 600_000L;
     private static final long TOW_RESCUE_FEE_VND = 400_000L;
 
@@ -82,8 +83,15 @@ public class EconomyService {
             String message,
             long deltaVnd,
             int soldKg,
-            JsonNode save
-    ) {}
+            JsonNode save,
+            long grossRevenueVnd,
+            long maintenanceFeeVnd,
+            double maintenanceFeeRate
+    ) {
+        public EconomyActionResult(boolean ok, String message, long deltaVnd, int soldKg, JsonNode save) {
+            this(ok, message, deltaVnd, soldKg, save, Math.max(0L, deltaVnd), 0L, 0.0);
+        }
+    }
 
     public record SosAssistSettlement(
             ObjectNode rescuerSave,
@@ -103,7 +111,12 @@ public class EconomyService {
         PlayerSaveEntity entity = ensureSave(player);
         ObjectNode root = parseOrCreateRoot(entity);
 
-        int holdLevel = clampLevel(root.path("upgrades").path("hold").asInt(1));
+        JsonNode upgradesNode = root.path("upgrades");
+        int engineLv = clampCoreLevel(upgradesNode.path("engine").asInt(1));
+        int holdLevel = clampCoreLevel(upgradesNode.path("hold").asInt(1));
+        int sonarLv = resolveSonarLevel(upgradesNode);
+        int totalCoreLevel = engineLv + holdLevel + sonarLv;
+        double feeRate = totalCoreLevel > 3 ? PORT_MAINTENANCE_FEE_RATE : 0.0;
         int maxHoldKg = FISH_CAPACITY_BY_LEVEL[holdLevel - 1];
 
         ObjectNode cargoNode = ensureObject(root, "cargo");
@@ -144,9 +157,13 @@ public class EconomyService {
             cargoNode.put("freshnessPct", 100);
         }
 
-        long nextMoney = Math.max(0L, root.path("money").asLong(0L) + totalRevenue);
+        long grossRevenue = totalRevenue;
+        long maintenanceFeeVnd = feeRate > 0.0 ? Math.round(grossRevenue * feeRate) : 0L;
+        long netRevenue = Math.max(0L, grossRevenue - maintenanceFeeVnd);
+
+        long nextMoney = Math.max(0L, root.path("money").asLong(0L) + netRevenue);
         ObjectNode statsNode = ensureObject(root, "stats");
-        long nextEarned = Math.max(0L, statsNode.path("totalMoneyEarnedVnd").asLong(0L) + totalRevenue);
+        long nextEarned = Math.max(0L, statsNode.path("totalMoneyEarnedVnd").asLong(0L) + netRevenue);
         statsNode.put("totalMoneyEarnedVnd", nextEarned);
 
         Instant now = Instant.now();
@@ -159,15 +176,18 @@ public class EconomyService {
         if (totalSoldKg >= 500) {
             worldRoomRegistry.broadcastSystemChat(
                     "🐟 Tàu " + player.boatCode + " (" + player.displayName + ") vừa bán mẻ cá lớn "
-                            + formatNumber(totalSoldKg) + " kg tại Cảng cá Quỳnh Lập (+" + formatVnd(totalRevenue) + ")!"
+                            + formatNumber(totalSoldKg) + " kg tại Cảng cá Quỳnh Lập (+" + formatVnd(netRevenue) + ")!"
             );
         }
 
+        String feeSuffix = maintenanceFeeVnd > 0L
+                ? " (phí bến bãi 4%: -" + formatVnd(maintenanceFeeVnd) + ")"
+                : "";
         String msg = sellAll
-                ? "💰 Đã bán toàn bộ " + formatNumber(totalSoldKg) + " kg cá thu về +" + formatVnd(totalRevenue) + "!"
+                ? "💰 Đã bán toàn bộ " + formatNumber(totalSoldKg) + " kg cá — Thực nhận +" + formatVnd(netRevenue) + feeSuffix + "!"
                 : "💰 Đã bán " + formatNumber(totalSoldKg) + " kg " + SPECIES_NAMES.get(speciesId)
-                        + " thu về +" + formatVnd(totalRevenue) + "!";
-        return new EconomyActionResult(true, msg, totalRevenue, totalSoldKg, root);
+                        + " — Thực nhận +" + formatVnd(netRevenue) + feeSuffix + "!";
+        return new EconomyActionResult(true, msg, netRevenue, totalSoldKg, root, grossRevenue, maintenanceFeeVnd, feeRate);
     }
 
     /** Authoritative Port supply refill (Diesel Fuel, Cold Ice, or Hull Repair). */
@@ -181,9 +201,13 @@ public class EconomyService {
         ObjectNode root = parseOrCreateRoot(entity);
 
         long money = Math.max(0L, root.path("money").asLong(0L));
-        int holdLv = clampLevel(root.path("upgrades").path("hold").asInt(1));
-        int sonarFuelLv = clampLevel(root.path("upgrades").path("sonarFuel").asInt(1));
-        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+        JsonNode upgradesNode = root.path("upgrades");
+        int engineLv = clampCoreLevel(upgradesNode.path("engine").asInt(1));
+        int holdLv = clampCoreLevel(upgradesNode.path("hold").asInt(1));
+        int sonarLv = resolveSonarLevel(upgradesNode);
+        double avgCoreLv = (engineLv + holdLv + sonarLv) / 3.0;
+        long effectiveRepairPricePerPct = Math.round(REPAIR_PRICE_PER_PCT * (1.0 + (avgCoreLv - 1.0) * 0.15));
+        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarLv - 1];
         double maxIce = ICE_CAPACITY_BY_LEVEL[holdLv - 1];
 
         String normalizedType = type != null ? type.trim().toLowerCase(Locale.ROOT) : "";
@@ -230,7 +254,7 @@ public class EconomyService {
                     return new EconomyActionResult(false, "Thân tàu đang nguyên vẹn 100%.", 0, 0, root);
                 }
                 int repairPct = Math.max(1, (int) Math.ceil(missing));
-                costVnd = repairPct * REPAIR_PRICE_PER_PCT;
+                costVnd = repairPct * effectiveRepairPricePerPct;
                 if (money < costVnd) {
                     return new EconomyActionResult(false, "Không đủ tiền sửa chữa vỏ tàu (" + formatVnd(costVnd) + ").", 0, 0, root);
                 }
@@ -250,9 +274,10 @@ public class EconomyService {
         return new EconomyActionResult(true, message, -costVnd, 0, root);
     }
 
-    /** Authoritative Vessel Upgrade (Levels 1 -> 4) verified against canonical price table. */
+    /** Authoritative Vessel Upgrade (Core engine/hold/sonar Lv1->5, Aux lights/net Lv1->4). */
     @Transactional
-    public EconomyActionResult purchaseUpgrade(Long playerId, String upgradeKey) {
+    public EconomyActionResult purchaseUpgrade(Long playerId, String rawUpgradeKey) {
+        String upgradeKey = "sonarFuel".equals(rawUpgradeKey) ? "sonar" : rawUpgradeKey;
         if (upgradeKey == null || !UPGRADE_COSTS.containsKey(upgradeKey)) {
             return new EconomyActionResult(false, "Hạng mục nâng cấp không hợp lệ.", 0, 0, null);
         }
@@ -264,13 +289,17 @@ public class EconomyService {
         ObjectNode root = parseOrCreateRoot(entity);
 
         ObjectNode upgrades = ensureObject(root, "upgrades");
-        int currentLevel = clampLevel(upgrades.path(upgradeKey).asInt(1));
-        if (currentLevel >= 4) {
-            return new EconomyActionResult(false, "Hạng mục này đã đạt Cấp tối đa (Cấp 4).", 0, 0, root);
+        long[] tierCosts = UPGRADE_COSTS.get(upgradeKey);
+        int maxLevel = tierCosts.length;
+        int currentLevel = "sonar".equals(upgradeKey)
+                ? resolveSonarLevel(upgrades)
+                : clampLevel(upgrades.path(upgradeKey).asInt(1), maxLevel);
+        if (currentLevel >= maxLevel) {
+            return new EconomyActionResult(false, "Hạng mục này đã đạt Cấp tối đa (Cấp " + maxLevel + ").", 0, 0, root);
         }
 
         int nextLevel = currentLevel + 1;
-        long costVnd = UPGRADE_COSTS.get(upgradeKey)[nextLevel - 1];
+        long costVnd = tierCosts[nextLevel - 1];
         long money = Math.max(0L, root.path("money").asLong(0L));
         if (money < costVnd) {
             return new EconomyActionResult(
@@ -284,11 +313,14 @@ public class EconomyService {
 
         Instant now = Instant.now();
         upgrades.put(upgradeKey, nextLevel);
+        if ("sonar".equals(upgradeKey)) {
+            upgrades.put("sonarFuel", nextLevel);
+        }
         root.put("money", money - costVnd);
         root.put("savedAt", now.toString());
         persistSaveAndLeaderboard(entity, root, now);
 
-        String msg = "⚓ Đã nâng cấp " + UPGRADE_LABELS.get(upgradeKey) + " lên Cấp " + nextLevel + "!";
+        String msg = "🔧 Đã nâng cấp " + UPGRADE_LABELS.get(upgradeKey) + " lên Cấp " + nextLevel + "/" + maxLevel + "!";
         return new EconomyActionResult(true, msg, -costVnd, 0, root);
     }
 
@@ -303,8 +335,8 @@ public class EconomyService {
         ObjectNode root = parseOrCreateRoot(entity);
 
         long money = Math.max(0L, root.path("money").asLong(0L));
-        int sonarFuelLv = clampLevel(root.path("upgrades").path("sonarFuel").asInt(1));
-        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+        int sonarLv = resolveSonarLevel(root.path("upgrades"));
+        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarLv - 1];
         double currentFuel = clampDouble(root.path("fuel").asDouble(0.0), 0.0, maxFuel);
         double currentHull = clampDouble(root.path("hullIntegrity").asDouble(100.0), 0.0, 100.0);
 
@@ -369,19 +401,26 @@ public class EconomyService {
         // 1. Lock authoritative money & upgrade levels from PostgreSQL (anti-cheat!)
         long authMoney = Math.max(0L, dbRoot.path("money").asLong(SaveValidationService.INITIAL_MONEY_VND));
         ObjectNode dbUpgrades = ensureObject(dbRoot, "upgrades");
+        int authEngine = clampCoreLevel(dbUpgrades.path("engine").asInt(1));
+        int authHold = clampCoreLevel(dbUpgrades.path("hold").asInt(1));
+        int authSonar = resolveSonarLevel(dbUpgrades);
+        int authLights = clampLevel(dbUpgrades.path("lights").asInt(1), 4);
+        int authNet = clampLevel(dbUpgrades.path("net").asInt(1), 4);
+
         ObjectNode lockedUpgrades = objectMapper.createObjectNode();
-        for (String key : UPGRADE_COSTS.keySet()) {
-            lockedUpgrades.put(key, clampLevel(dbUpgrades.path(key).asInt(1)));
-        }
+        lockedUpgrades.put("engine", authEngine);
+        lockedUpgrades.put("hold", authHold);
+        lockedUpgrades.put("sonar", authSonar);
+        lockedUpgrades.put("sonarFuel", authSonar);
+        lockedUpgrades.put("lights", authLights);
+        lockedUpgrades.put("net", authNet);
         incomingRoot.put("money", authMoney);
         incomingRoot.set("upgrades", lockedUpgrades);
 
         // 2. Clamp fuel, ice, hull & fish cargo strictly to the authoritative upgrade tier capacities
-        int holdLv = lockedUpgrades.path("hold").asInt(1);
-        int sonarFuelLv = lockedUpgrades.path("sonarFuel").asInt(1);
-        double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
-        double maxIce = ICE_CAPACITY_BY_LEVEL[holdLv - 1];
-        int maxFishKg = FISH_CAPACITY_BY_LEVEL[holdLv - 1];
+        double maxFuel = FUEL_CAPACITY_BY_LEVEL[authSonar - 1];
+        double maxIce = ICE_CAPACITY_BY_LEVEL[authHold - 1];
+        int maxFishKg = FISH_CAPACITY_BY_LEVEL[authHold - 1];
 
         incomingRoot.put("fuel", Math.round(clampDouble(incomingRoot.path("fuel").asDouble(0.0), 0.0, maxFuel) * 10.0) / 10.0);
         incomingRoot.put("ice", Math.round(clampDouble(incomingRoot.path("ice").asDouble(0.0), 0.0, maxIce) * 10.0) / 10.0);
@@ -538,8 +577,8 @@ public class EconomyService {
         if (target != null) {
             PlayerSaveEntity targetSave = ensureSave(target);
             targetRoot = parseOrCreateRoot(targetSave);
-            int sonarFuelLv = clampLevel(targetRoot.path("upgrades").path("sonarFuel").asInt(1));
-            double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarFuelLv - 1];
+            int sonarLv = resolveSonarLevel(targetRoot.path("upgrades"));
+            double maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarLv - 1];
             double minRestoredFuel = Math.round(maxFuel * 0.45 * 10.0) / 10.0;
             double curFuel = clampDouble(targetRoot.path("fuel").asDouble(0.0), 0.0, maxFuel);
             double curHull = clampDouble(targetRoot.path("hullIntegrity").asDouble(0.0), 0.0, 100.0);
@@ -639,8 +678,20 @@ public class EconomyService {
         return 0.45 + 0.55 * t;
     }
 
-    private static int clampLevel(int lv) {
-        return Math.max(1, Math.min(4, lv));
+    private static int resolveSonarLevel(JsonNode upgrades) {
+        if (upgrades == null || !upgrades.isObject()) return 1;
+        if (upgrades.has("sonar") && upgrades.get("sonar").isNumber()) {
+            return clampCoreLevel(upgrades.get("sonar").asInt(1));
+        }
+        return clampCoreLevel(upgrades.path("sonarFuel").asInt(1));
+    }
+
+    private static int clampCoreLevel(int lv) {
+        return Math.max(1, Math.min(5, lv));
+    }
+
+    private static int clampLevel(int lv, int maxLevel) {
+        return Math.max(1, Math.min(maxLevel, lv));
     }
 
     private static double clampDouble(double v, double min, double max) {

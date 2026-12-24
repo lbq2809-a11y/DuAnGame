@@ -387,6 +387,9 @@ export interface EconomyActionResponse {
   message: string;
   deltaVnd: number;
   soldKg: number;
+  grossRevenueVnd?: number;
+  maintenanceFeeVnd?: number;
+  maintenanceFeeRate?: number;
   save: PlayerSaveData | null;
 }
 
@@ -457,6 +460,12 @@ async function postEconomyAction(
       message: typeof body.message === 'string' ? body.message : 'Giao dịch thành công.',
       deltaVnd: Number(body.deltaVnd) || 0,
       soldKg: Number(body.soldKg) || 0,
+      grossRevenueVnd:
+        body.grossRevenueVnd !== undefined ? Number(body.grossRevenueVnd) || 0 : undefined,
+      maintenanceFeeVnd:
+        body.maintenanceFeeVnd !== undefined ? Number(body.maintenanceFeeVnd) || 0 : undefined,
+      maintenanceFeeRate:
+        body.maintenanceFeeRate !== undefined ? Number(body.maintenanceFeeRate) || 0 : undefined,
       save: body.save ? sanitizePlayerSaveData(body.save) : null,
     },
   };

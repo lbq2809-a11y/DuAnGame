@@ -4,6 +4,7 @@ import type {
   SonarBuoyBlip,
   SonarSchoolBlip,
   SonarSnapshot,
+  UpgradeLevel,
 } from '../../types/environment';
 import { PORT_DOCKING_ZONE, PORT_EXCLUSION_ZONE } from '../environment/PortSystem';
 import type { SkyLightingState } from '../environment/SkySystem';
@@ -109,6 +110,8 @@ export interface FishSchool {
   orbitDir: 1 | -1;
   /** Highlighted near-channel starter school for quick first-2-minutes catch */
   isStarterTarget?: boolean;
+  /** Deep offshore high-value pelagic school unlocked exclusively by Radar Sonar Lv 5 */
+  isDeepOffshore?: boolean;
 }
 
 export interface FishSystemUpdateInput {
@@ -126,6 +129,8 @@ export interface FishSystemUpdateInput {
   lightAttractionRadius: number;
   /** Gathering speed multiplier from High-Pressure Light upgrades (1.0 -> 1.8) */
   lightGatherSpeedMult?: number;
+  /** Current Radar Sonar tier (1..5): Lv 5 tracks & activates deep offshore schools */
+  sonarLevel?: UpgradeLevel;
   /** Fixed Floating Light Buoy (Phao Đèn Giữ Cá) holding fish in place while boat circles */
   lightBuoy: { active: boolean; x: number; z: number } | null;
   /** Whether the boat is currently deploying a purse-seine net */
@@ -146,6 +151,8 @@ export interface FishPolygonCatchResult {
 }
 
 const SCHOOL_COUNT = 9;
+const DEEP_OFFSHORE_SCHOOL_COUNT = 3;
+const DEEP_OFFSHORE_MIN_PORT_DIST = 250;
 const RESPAWN_DISTANCE = 600;
 const VISIBLE_FISH_RANGE = 140;
 const MAX_FISH_INSTANCES = 320;
@@ -370,7 +377,7 @@ export class FishSystem {
       this.slotSeeds[i] = rand();
     }
 
-    // Spawn 9 initial schools around starting sea area (guarantee 1 easy starter school near channel exit)
+    // Spawn 9 initial normal schools + 3 deep offshore high-value schools (revealed at Sonar Lv 5)
     for (let i = 0; i < SCHOOL_COUNT; i++) {
       const nearBias = i < 2;
       const dist = nearBias ? 68 + i * 38 : 140 + Math.random() * 290;
@@ -380,6 +387,9 @@ export class FishSystem {
       const x = Math.cos(angle) * dist;
       const z = Math.sin(angle) * dist;
       this.schools.push(this.createSchoolAt(x, z));
+    }
+    for (let d = 0; d < DEEP_OFFSHORE_SCHOOL_COUNT; d++) {
+      this.schools.push(this.createDeepOffshoreSchool(0, 0, -Math.PI * 0.5 + (d - 1) * 0.55));
     }
     this.ensureStarterSchoolNearChannel();
 
@@ -481,6 +491,51 @@ export class FishSystem {
       wanderChangeTimer: 4 + Math.random() * 6,
       orbitDir: Math.random() < 0.5 ? 1 : -1,
       isStarterTarget: false,
+      isDeepOffshore: false,
+    };
+  }
+
+  /**
+   * Creates a rich deep-water offshore high-value school (Cá ngừ con) patrolling far from harbor.
+   * Only detected by Radar Sonar Lv 5 and rises to netting depth once tracked with night lights.
+   */
+  private createDeepOffshoreSchool(refX: number, refZ: number, preferredAngle?: number): FishSchool {
+    const angle = preferredAngle ?? -Math.PI * 0.5 + (Math.random() - 0.5) * 1.45;
+    const dist = 250 + Math.random() * 210;
+    let rawX = refX + Math.cos(angle) * dist;
+    let rawZ = Math.min(-155, refZ + Math.sin(angle) * dist);
+    const portDist = Math.hypot(
+      rawX - PORT_DOCKING_ZONE.centerX,
+      rawZ - PORT_DOCKING_ZONE.centerZ,
+    );
+    if (portDist < DEEP_OFFSHORE_MIN_PORT_DIST || isInsidePortExclusion(rawX, rawZ)) {
+      rawZ = -210 - Math.random() * 170;
+      rawX = (Math.random() - 0.5) * 320;
+    }
+    const safePos = clampSpawnOutsidePort(rawX, rawZ);
+    const species = FISH_SPECIES.ca_ngu;
+    const count = Math.round(78 + Math.random() * 52); // Rich 78..130 pelagic tuna school
+    const wanderAngle = Math.random() * Math.PI * 2;
+    const deepBase = -(10.2 + Math.random() * 2.8); // -10.2m..-13.0m deep pelagic layer
+
+    return {
+      id: `deep_school_${++this.schoolSeq}`,
+      species,
+      x: safePos.x,
+      z: safePos.z,
+      vx: Math.cos(wanderAngle) * species.cruiseSpeed * 0.9,
+      vz: Math.sin(wanderAngle) * species.cruiseSpeed * 0.9,
+      depth: deepBase,
+      targetDepth: deepBase,
+      radius: species.baseRadius * 1.12,
+      count,
+      attractionLevel: 0,
+      spookTimer: 0,
+      wanderAngle,
+      wanderChangeTimer: 5 + Math.random() * 7,
+      orbitDir: Math.random() < 0.5 ? 1 : -1,
+      isStarterTarget: false,
+      isDeepOffshore: true,
     };
   }
 
@@ -495,6 +550,7 @@ export class FishSystem {
 
     for (let i = 0; i < this.schools.length; i++) {
       const sc = this.schools[i];
+      if (sc.isDeepOffshore) continue;
       sc.isStarterTarget = false;
       const isEasySpecies = sc.species.id === 'ca_com' || sc.species.id === 'ca_nuc';
       if (!isEasySpecies || sc.count < 95) continue;
@@ -519,10 +575,11 @@ export class FishSystem {
       return;
     }
 
-    // Replace the farthest school from channel exit with a rich shallow starter school
+    // Replace the farthest normal school from channel exit with a rich shallow starter school
     let replaceIdx = 0;
     let maxDist = -1;
     for (let i = 0; i < this.schools.length; i++) {
+      if (this.schools[i].isDeepOffshore) continue;
       const d = Math.hypot(
         this.schools[i].x - PORT_DOCKING_ZONE.centerX,
         this.schools[i].z - PORT_DOCKING_ZONE.centerZ,
@@ -575,9 +632,10 @@ export class FishSystem {
     x: number;
     z: number;
   } | null {
-    if (this.schools.length === 0) return null;
-    const candidates = this.schools.filter((s) => s.count >= 60);
-    const list = candidates.length > 0 ? candidates : this.schools;
+    const surfaceSchools = this.schools.filter((s) => !s.isDeepOffshore);
+    if (surfaceSchools.length === 0) return null;
+    const candidates = surfaceSchools.filter((s) => s.count >= 60);
+    const list = candidates.length > 0 ? candidates : surfaceSchools;
     const sc = list[Math.floor(Math.random() * list.length)];
     const dx = sc.x - PORT_DOCKING_ZONE.centerX;
     const dz = sc.z - PORT_DOCKING_ZONE.centerZ;
@@ -610,9 +668,10 @@ export class FishSystem {
     x: number;
     z: number;
   } | null {
-    if (this.schools.length === 0) return null;
-    const candidates = this.schools.filter((s) => s.count >= 45);
-    const list = candidates.length > 0 ? candidates : this.schools;
+    const surfaceSchools = this.schools.filter((s) => !s.isDeepOffshore);
+    if (surfaceSchools.length === 0) return null;
+    const candidates = surfaceSchools.filter((s) => s.count >= 45);
+    const list = candidates.length > 0 ? candidates : surfaceSchools;
 
     let best = list[0];
     let bestDistSq = Infinity;
@@ -662,12 +721,15 @@ export class FishSystem {
       lightPower,
       lightAttractionRadius,
       lightGatherSpeedMult = 1.0,
+      sonarLevel = 1,
       lightBuoy,
       isDeployingNet,
       haulRing,
       isRainOrStorm = false,
       lighting,
     } = input;
+
+    const deepOffshoreUnlocked = sonarLevel >= 5;
 
     const absKnots = Math.abs(boatSpeedKnots);
     // Rain & storm noise masks diesel engine rumble -> fish tolerate closer/faster boats!
@@ -699,12 +761,16 @@ export class FishSystem {
 
       if (distToBoat > RESPAWN_DISTANCE) {
         const aheadAngle = Math.atan2(boatFwdZ, boatFwdX) + (Math.random() - 0.5) * 1.45;
-        const spawnDist = 220 + Math.random() * 230;
-        this.schools[i] = this.createSchoolAt(
-          boatX + Math.cos(aheadAngle) * spawnDist,
-          boatZ + Math.sin(aheadAngle) * spawnDist,
-          isRainOrStorm,
-        );
+        if (sc.isDeepOffshore) {
+          this.schools[i] = this.createDeepOffshoreSchool(boatX, boatZ, aheadAngle);
+        } else {
+          const spawnDist = 220 + Math.random() * 230;
+          this.schools[i] = this.createSchoolAt(
+            boatX + Math.cos(aheadAngle) * spawnDist,
+            boatZ + Math.sin(aheadAngle) * spawnDist,
+            isRainOrStorm,
+          );
+        }
         continue;
       }
 
@@ -712,22 +778,25 @@ export class FishSystem {
         sc.spookTimer = Math.max(0, sc.spookTimer - dt);
       }
 
+      // Deep offshore schools stay undisturbed in deep waters unless Radar Sonar Lv 5 is installed
+      const canInteractWithSchool = !sc.isDeepOffshore || deepOffshoreUnlocked;
       const distToLightBuoy =
-        hasActiveLightBuoy && lightBuoy
+        canInteractWithSchool && hasActiveLightBuoy && lightBuoy
           ? Math.hypot(sc.x - lightBuoy.x, sc.z - lightBuoy.z)
           : Infinity;
-      const heldByLightBuoy = hasActiveLightBuoy && distToLightBuoy < LIGHT_BUOY_HOLD_RANGE;
+      const heldByLightBuoy =
+        canInteractWithSchool && hasActiveLightBuoy && distToLightBuoy < LIGHT_BUOY_HOLD_RANGE;
 
       // A. Spook rules:
       // - While deploying net around the Floating Light Buoy: fish are hypnotized & DO NOT spook
       //   when circling outside (> 12m), unless boat rams directly through center at > 8 knots.
       // - Normal cruising: only spook at > 7.5 knots (HẾT GA) within 35m (1/3 & 2/3 cruise is safe!).
-      if (isDeployingNet && heldByLightBuoy) {
+      if (canInteractWithSchool && isDeployingNet && heldByLightBuoy) {
         if (distToBoat < DEPLOY_RAM_RANGE && isBoatRammingSpeed) {
           sc.spookTimer = 4.0;
           this.engineSpookWarningActive = true;
         }
-      } else if (distToBoat < effectiveSpookRange && isBoatFullThrottleLoud) {
+      } else if (canInteractWithSchool && distToBoat < effectiveSpookRange && isBoatFullThrottleLoud) {
         sc.spookTimer = 4.5;
         this.engineSpookWarningActive = true;
       }
@@ -741,7 +810,7 @@ export class FishSystem {
         const fleeSpeed = sc.species.cruiseSpeed * 2.05;
         desiredVx = dxBoat * invD * fleeSpeed;
         desiredVz = dzBoat * invD * fleeSpeed;
-        sc.targetDepth = -7.2;
+        sc.targetDepth = sc.isDeepOffshore ? -12.5 : -7.2;
         sc.attractionLevel = Math.max(0, sc.attractionLevel - dt * 0.28);
       } else if (heldByLightBuoy && lightBuoy) {
         // B1. FLOATING LIGHT BUOY HOLD: keep fish circling tightly right around the stationary buoy!
@@ -765,7 +834,11 @@ export class FishSystem {
           (0.055 + 0.045 * Math.max(0.45, lightTimeFactor)) * lightGatherSpeedMult;
         sc.attractionLevel = Math.min(1.0, Math.max(sc.attractionLevel, 0.55) + buoyGatherRate * dt);
         sc.targetDepth = THREE.MathUtils.lerp(-1.4, -0.62, sc.attractionLevel);
-      } else if (canAttractToBoatLight && distToBoat < Math.max(LIGHT_PULL_RANGE, lightAttractionRadius)) {
+      } else if (
+        canInteractWithSchool &&
+        canAttractToBoatLight &&
+        distToBoat < Math.max(LIGHT_PULL_RANGE, lightAttractionRadius)
+      ) {
         // B2. Boat Night Fishing-Light Gathering (stationary / slow boat draws nearby fish into light cone)
         const pullRange = Math.max(LIGHT_PULL_RANGE, lightAttractionRadius);
         const toLightX = lightPos.x - sc.x;
@@ -803,7 +876,7 @@ export class FishSystem {
         desiredVz = Math.sin(sc.wanderAngle) * sc.species.cruiseSpeed;
 
         sc.attractionLevel = Math.max(0, sc.attractionLevel - dt * 0.035);
-        const naturalDepth = -2.2 - sc.species.valueTier * 0.6;
+        const naturalDepth = sc.isDeepOffshore ? -11.2 : -2.2 - sc.species.valueTier * 0.6;
         sc.targetDepth = THREE.MathUtils.lerp(naturalDepth, -1.0, sc.attractionLevel);
       }
 
@@ -812,6 +885,19 @@ export class FishSystem {
       sc.vz += (desiredVz - sc.vz) * steerLerp;
       sc.x += sc.vx * dt;
       sc.z += sc.vz * dt;
+
+      // Keep deep offshore schools strictly in deep offshore waters (>= 240m north of harbor)
+      if (sc.isDeepOffshore) {
+        const dPort = Math.hypot(
+          sc.x - PORT_DOCKING_ZONE.centerX,
+          sc.z - PORT_DOCKING_ZONE.centerZ,
+        );
+        if (dPort < DEEP_OFFSHORE_MIN_PORT_DIST || sc.z > -120) {
+          sc.z -= 2.4 * dt;
+          sc.vz = Math.min(sc.vz, -0.8);
+          sc.wanderAngle = -Math.PI * 0.5 + (Math.random() - 0.5) * 0.9;
+        }
+      }
 
       // Gently steer wandering schools back offshore if they ever approach within 115m of Lạch Quèn pier
       if (isInsidePortExclusion(sc.x, sc.z)) {
@@ -1062,12 +1148,15 @@ export class FishSystem {
     boatX: number,
     boatZ: number,
     maxRange = SONAR_MAX_RANGE,
+    sonarLevel: UpgradeLevel = 1,
   ): SonarSnapshot['nearestSchool'] {
+    const canDetectDeep = sonarLevel >= 5;
     let best: FishSchool | null = null;
     let bestDist = maxRange;
 
     for (let i = 0; i < this.schools.length; i++) {
       const sc = this.schools[i];
+      if (sc.isDeepOffshore && !canDetectDeep) continue;
       const d = Math.hypot(sc.x - boatX, sc.z - boatZ);
       if (d < bestDist) {
         bestDist = d;
@@ -1077,12 +1166,14 @@ export class FishSystem {
 
     if (!best) return null;
     return {
-      speciesName: best.species.name,
+      speciesName: best.isDeepOffshore ? `${best.species.name} (Tầng sâu)` : best.species.name,
       distance: bestDist,
       depth: best.depth,
       attractionLevel: best.attractionLevel,
       count: best.count,
       spooked: best.spookTimer > 0,
+      isHighValue: best.species.valueTier >= 3,
+      isDeepOffshore: Boolean(best.isDeepOffshore),
     };
   }
 
@@ -1099,6 +1190,7 @@ export class FishSystem {
     boatX = 0,
     boatZ = 0,
     catchRetentionBonus = 0,
+    sonarLevel: UpgradeLevel = 1,
   ): FishPolygonCatchResult {
     const bySpecies: Record<FishSpeciesId, number> = {
       ca_com: 0,
@@ -1120,11 +1212,13 @@ export class FishSystem {
       return { totalCount, totalKg, bySpecies, bySpeciesKg, schoolIds };
     }
 
+    const canTrackDeep = sonarLevel >= 5;
     // 20-point stratified footprint per school: 1 center + 6 inner ring (0.42r) + 13 outer ring (0.82r)
     const sampleCount = 20;
 
     for (let i = 0; i < this.schools.length; i++) {
       const sc = this.schools[i];
+      if (sc.isDeepOffshore && !canTrackDeep) continue;
       let hits = 0;
 
       if (pointInPolygonXZ(sc.x, sc.z, polygonXZ)) hits++;
@@ -1169,17 +1263,21 @@ export class FishSystem {
             sc.count -= caughtCount;
             if (sc.count < 25) {
               // Depleted school disperses & respawns fresh further out on the sea
-              const respawnAng = Math.random() * Math.PI * 2;
-              const respawnDist = 180 + Math.random() * 240;
-              this.schools[i] = this.createSchoolAt(
-                boatX + Math.cos(respawnAng) * respawnDist,
-                boatZ + Math.sin(respawnAng) * respawnDist,
-              );
+              if (sc.isDeepOffshore) {
+                this.schools[i] = this.createDeepOffshoreSchool(boatX, boatZ);
+              } else {
+                const respawnAng = Math.random() * Math.PI * 2;
+                const respawnDist = 180 + Math.random() * 240;
+                this.schools[i] = this.createSchoolAt(
+                  boatX + Math.cos(respawnAng) * respawnDist,
+                  boatZ + Math.sin(respawnAng) * respawnDist,
+                );
+              }
             } else {
               // Surviving fish spook and scatter deep away from the net
               sc.spookTimer = 8.0;
               sc.attractionLevel = 0;
-              sc.targetDepth = -7.5;
+              sc.targetDepth = sc.isDeepOffshore ? -12.0 : -7.5;
             }
           }
         }
@@ -1193,11 +1291,14 @@ export class FishSystem {
     boatX: number,
     boatZ: number,
     maxRange = 55,
+    sonarLevel: UpgradeLevel = 1,
   ): { x: number; z: number } | null {
+    const canDetectDeep = sonarLevel >= 5;
     let best: FishSchool | null = null;
     let bestDist = maxRange;
     for (let i = 0; i < this.schools.length; i++) {
       const sc = this.schools[i];
+      if (sc.isDeepOffshore && !canDetectDeep) continue;
       const d = Math.hypot(sc.x - boatX, sc.z - boatZ);
       if (d < bestDist) {
         bestDist = d;
@@ -1220,8 +1321,11 @@ export class FishSystem {
     netCanClose = false,
     lightBuoyWorld: { active: boolean; x: number; z: number } | null = null,
     sonarRange = SONAR_MAX_RANGE,
+    sonarLevel: UpgradeLevel = 1,
   ): SonarSnapshot {
     const activeRange = Math.max(100, sonarRange);
+    const highValueHighlightUnlocked = sonarLevel >= 3;
+    const deepOffshoreDetectUnlocked = sonarLevel >= 5;
     const fwdX = -Math.sin(boatYaw);
     const fwdZ = -Math.cos(boatYaw);
     const rightX = Math.cos(boatYaw);
@@ -1230,6 +1334,7 @@ export class FishSystem {
     const schoolBlips: SonarSchoolBlip[] = [];
     for (let i = 0; i < this.schools.length; i++) {
       const sc = this.schools[i];
+      if (sc.isDeepOffshore && !deepOffshoreDetectUnlocked) continue;
       const dx = sc.x - boatX;
       const dz = sc.z - boatZ;
       const dist = Math.hypot(dx, dz);
@@ -1249,7 +1354,7 @@ export class FishSystem {
       schoolBlips.push({
         id: sc.id,
         speciesId: sc.species.id,
-        speciesName: sc.species.name,
+        speciesName: sc.isDeepOffshore ? `${sc.species.name} (Tầng sâu)` : sc.species.name,
         relRight,
         relForward,
         distance: dist,
@@ -1260,6 +1365,8 @@ export class FishSystem {
         densityScore,
         spooked: sc.spookTimer > 0,
         isStarterTarget: Boolean(sc.isStarterTarget),
+        isHighValue: sc.species.valueTier >= 3 || Boolean(sc.isDeepOffshore),
+        isDeepOffshore: Boolean(sc.isDeepOffshore),
       });
     }
 
@@ -1313,8 +1420,11 @@ export class FishSystem {
       lightBuoy: lightBuoyBlip,
       portBlip,
       remoteBoats: [],
-      nearestSchool: this.getNearestSchoolInfo(boatX, boatZ, activeRange),
+      nearestSchool: this.getNearestSchoolInfo(boatX, boatZ, activeRange, sonarLevel),
       engineWarning: this.engineSpookWarningActive,
+      sonarLevel,
+      highValueHighlightUnlocked,
+      deepOffshoreDetectUnlocked,
     };
   }
 
