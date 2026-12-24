@@ -6,11 +6,11 @@
 FROM maven:3.9-eclipse-temurin-21-alpine AS builder
 WORKDIR /build
 
-COPY pom.xml .
-RUN mvn -B -q dependency:go-offline
+COPY pom.xml settings.xml ./
+RUN mvn -B -q -s settings.xml dependency:go-offline io.quarkus.platform:quarkus-maven-plugin:go-offline
 
 COPY src ./src
-RUN mvn -B package -DskipTests
+RUN mvn -B -s settings.xml package -DskipTests
 
 # Stage 2: Minimal Java 21 JRE runtime tuned for free-tier cloud containers (512MB RAM)
 FROM eclipse-temurin:21-jre-alpine
