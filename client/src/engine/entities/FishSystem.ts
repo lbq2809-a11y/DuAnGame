@@ -599,6 +599,50 @@ export class FishSystem {
     };
   }
 
+  /** Finds the closest active live fish school relative to `(fromX, fromZ)` for accurate VHF replies. */
+  public getNearestActiveSchoolReport(
+    fromX: number,
+    fromZ: number,
+  ): {
+    speciesName: string;
+    distanceMeters: number;
+    directionLabel: string;
+    x: number;
+    z: number;
+  } | null {
+    if (this.schools.length === 0) return null;
+    const candidates = this.schools.filter((s) => s.count >= 45);
+    const list = candidates.length > 0 ? candidates : this.schools;
+
+    let best = list[0];
+    let bestDistSq = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const sc = list[i];
+      const dx = sc.x - fromX;
+      const dz = sc.z - fromZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = sc;
+      }
+    }
+
+    const dx = best.x - fromX;
+    const dz = best.z - fromZ;
+    const distanceMeters = Math.round(Math.hypot(dx, dz));
+    const deg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+    const dirs = ['Bắc', 'Đông Bắc', 'Đông', 'Đông Nam', 'Nam', 'Tây Nam', 'Tây', 'Tây Bắc'];
+    const directionLabel = dirs[Math.round(deg / 45) % 8];
+
+    return {
+      speciesName: best.species.name,
+      distanceMeters,
+      directionLabel,
+      x: best.x,
+      z: best.z,
+    };
+  }
+
   public onResize(pixelRatio: number): void {
     this.rippleMat.uniforms.uPixelRatio.value = Math.min(pixelRatio, 1.5);
   }

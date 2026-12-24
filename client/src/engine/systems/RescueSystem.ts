@@ -1078,3 +1078,362 @@ export class RescueSystem {
     this.ownedTexs.length = 0;
   }
 }
+
+// =============================================================================
+// Shared Zero-PointLight Remote SAR-37 Tugboat + 3D Tow Rope Visual
+// Reuses cached static geometries & textures across all towed remote vessels.
+// =============================================================================
+
+export interface RemoteSarTugVisual {
+  setVisible: (visible: boolean) => void;
+  update: (
+    elapsedSeconds: number,
+    towedX: number,
+    towedZ: number,
+    towedYaw: number,
+    towedBowWorldPos: THREE.Vector3,
+    waveIntensity: number,
+    nightFactor: number,
+  ) => void;
+  dispose: () => void;
+}
+
+interface SharedRemoteSarAssets {
+  hullGeo: THREE.BufferGeometry;
+  hullMat: THREE.MeshStandardMaterial;
+  liveryGeo: THREE.BufferGeometry;
+  liveryMat: THREE.MeshStandardMaterial;
+  whiteGeo: THREE.BufferGeometry;
+  whiteMat: THREE.MeshStandardMaterial;
+  darkGeo: THREE.BufferGeometry;
+  darkMat: THREE.MeshStandardMaterial;
+  beaconGeo: THREE.BufferGeometry;
+  haloTex: THREE.CanvasTexture;
+  ropeIndices: number[];
+}
+
+let cachedRemoteSarAssets: SharedRemoteSarAssets | null = null;
+
+function getSharedRemoteSarAssets(): SharedRemoteSarAssets {
+  if (cachedRemoteSarAssets) return cachedRemoteSarAssets;
+
+  const hullParts: THREE.BufferGeometry[] = [
+    makeBox(3.75, 2.0, 8.6, 0, 0.05, 1.8),
+    makeCyl(0.45, 2.15, 4.4, 6, 0, 0.25, -4.5, -Math.PI / 2, Math.PI / 6, 0),
+    makeBox(3.45, 0.52, 3.6, 0, 1.3, -2.5),
+    makeBox(0.24, 0.55, 8.0, -1.78, 1.28, 2.0),
+    makeBox(0.24, 0.55, 8.0, 1.78, 1.28, 2.0),
+    makeBox(3.75, 0.55, 0.24, 0, 1.28, 5.95),
+  ];
+  const hullGeo = mergePrepared(hullParts);
+  const hullMat = new THREE.MeshStandardMaterial({
+    color: 0xd9480f,
+    roughness: 0.52,
+    metalness: 0.14,
+    envMapIntensity: 0.72,
+  });
+
+  const sideTex = createSarSideLiveryTexture();
+  const stbdPlate = new THREE.PlaneGeometry(7.2, 1.32);
+  stbdPlate.rotateY(Math.PI / 2);
+  stbdPlate.translate(1.91, 0.52, 1.4);
+  const portPlate = new THREE.PlaneGeometry(7.2, 1.32);
+  portPlate.rotateY(-Math.PI / 2);
+  portPlate.translate(-1.91, 0.52, 1.4);
+  const liveryGeo = mergePrepared([prepForMerge(stbdPlate), prepForMerge(portPlate)]);
+  const liveryMat = new THREE.MeshStandardMaterial({
+    map: sideTex,
+    roughness: 0.48,
+    metalness: 0.12,
+    envMapIntensity: 0.72,
+  });
+
+  const whiteGeo = mergePrepared([
+    makeBox(2.85, 1.55, 4.1, 0, 1.82, -0.7),
+    makeBox(2.6, 1.15, 3.1, 0, 3.05, -0.85),
+    makeBox(2.95, 0.14, 3.85, 0, 3.68, -0.95),
+    makeCyl(0.06, 0.09, 1.55, 6, 0, 4.45, -0.25),
+    makeBox(1.25, 0.08, 0.14, 0, 4.95, -0.25),
+    makeBox(2.92, 0.16, 4.18, 0, 2.38, -0.7),
+  ]);
+  const whiteMat = new THREE.MeshStandardMaterial({
+    color: 0xeff3f8,
+    roughness: 0.45,
+    metalness: 0.1,
+    envMapIntensity: 0.75,
+  });
+
+  const darkParts: THREE.BufferGeometry[] = [
+    makeBox(3.45, 0.12, 5.2, 0, 1.05, 3.3),
+    makeBox(2.35, 0.62, 0.08, 0, 3.12, -2.41),
+    makeBox(0.08, 0.58, 2.2, 1.31, 3.12, -0.85),
+    makeBox(0.08, 0.58, 2.2, -1.31, 3.12, -0.85),
+    makeCyl(0.14, 0.16, 2.1, 7, -0.85, 2.8, 1.45),
+    makeCyl(0.14, 0.16, 2.1, 7, 0.85, 2.8, 1.45),
+    makeCyl(0.16, 0.18, 0.9, 7, -0.42, 1.45, 5.15),
+    makeCyl(0.16, 0.18, 0.9, 7, 0.42, 1.45, 5.15),
+    makeBox(1.25, 0.18, 0.22, 0, 1.65, 5.15),
+    makeCyl(0.32, 0.32, 1.0, 8, 0, 1.38, 3.85, 0, 0, Math.PI / 2),
+    makeBox(1.1, 1.45, 0.55, 0, 0.55, -6.55),
+  ];
+  for (const tz of [-1.2, 1.0, 3.2, 5.0]) {
+    const tL = new THREE.TorusGeometry(0.32, 0.12, 6, 10);
+    tL.rotateY(Math.PI / 2);
+    tL.translate(-1.95, 0.72, tz);
+    darkParts.push(prepForMerge(tL));
+
+    const tR = new THREE.TorusGeometry(0.32, 0.12, 6, 10);
+    tR.rotateY(Math.PI / 2);
+    tR.translate(1.95, 0.72, tz);
+    darkParts.push(prepForMerge(tR));
+  }
+  const darkGeo = mergePrepared(darkParts);
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: 0x1e242d,
+    roughness: 0.68,
+    metalness: 0.35,
+    envMapIntensity: 0.65,
+  });
+
+  const beaconGeo = mergePrepared([
+    makeCyl(0.18, 0.2, 0.34, 8, SAR_BEACON_LOCAL.x, SAR_BEACON_LOCAL.y - 0.12, SAR_BEACON_LOCAL.z),
+    makeBox(0.32, 0.18, 0.12, -0.82, 3.52, -2.55),
+    makeBox(0.32, 0.18, 0.12, 0.82, 3.52, -2.55),
+  ]);
+
+  const haloTex = createOrangeBeaconHaloTexture();
+
+  const ropeIndices: number[] = [];
+  for (let seg = 0; seg < ROPE_SEGMENTS; seg++) {
+    const r0 = seg * ROPE_RADIAL_SIDES;
+    const r1 = (seg + 1) * ROPE_RADIAL_SIDES;
+    for (let side = 0; side < ROPE_RADIAL_SIDES; side++) {
+      const nextSide = (side + 1) % ROPE_RADIAL_SIDES;
+      const a = r0 + side;
+      const b = r0 + nextSide;
+      const c = r1 + side;
+      const d = r1 + nextSide;
+      ropeIndices.push(a, c, b, b, c, d);
+    }
+  }
+
+  cachedRemoteSarAssets = {
+    hullGeo,
+    hullMat,
+    liveryGeo,
+    liveryMat,
+    whiteGeo,
+    whiteMat,
+    darkGeo,
+    darkMat,
+    beaconGeo,
+    haloTex,
+    ropeIndices,
+  };
+  return cachedRemoteSarAssets;
+}
+
+const REMOTE_SAR_LEAD_DISTANCE = 16.5;
+
+export function createRemoteSarTugVisual(scene: THREE.Scene): RemoteSarTugVisual {
+  const assets = getSharedRemoteSarAssets();
+
+  const sarRoot = new THREE.Group();
+  sarRoot.name = 'remote_sar_37_tug';
+  sarRoot.rotation.order = 'YXZ';
+  sarRoot.visible = true;
+
+  const hullMesh = new THREE.Mesh(assets.hullGeo, assets.hullMat);
+  const liveryMesh = new THREE.Mesh(assets.liveryGeo, assets.liveryMat);
+  const whiteMesh = new THREE.Mesh(assets.whiteGeo, assets.whiteMat);
+  const darkMesh = new THREE.Mesh(assets.darkGeo, assets.darkMat);
+  for (const m of [hullMesh, liveryMesh, whiteMesh, darkMesh]) {
+    m.castShadow = false;
+    m.receiveShadow = false;
+    sarRoot.add(m);
+  }
+
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xff702b,
+    emissive: 0xff4500,
+    emissiveIntensity: 3.5,
+    roughness: 0.2,
+  });
+  const beaconMesh = new THREE.Mesh(assets.beaconGeo, beaconMat);
+  beaconMesh.castShadow = false;
+  beaconMesh.receiveShadow = false;
+  sarRoot.add(beaconMesh);
+
+  const haloMat = new THREE.SpriteMaterial({
+    map: assets.haloTex,
+    color: 0xff5514,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+  });
+  const haloSprite = new THREE.Sprite(haloMat);
+  haloSprite.position.copy(SAR_BEACON_LOCAL);
+  haloSprite.scale.set(4.5, 4.5, 1);
+  haloSprite.renderOrder = 5;
+  sarRoot.add(haloSprite);
+
+  scene.add(sarRoot);
+
+  // Per-instance dynamic 12-segment catenary tow rope (1 draw call, zero shadows)
+  const ropePositions = new Float32Array((ROPE_SEGMENTS + 1) * ROPE_RADIAL_SIDES * 3);
+  const ropeGeo = new THREE.BufferGeometry();
+  const ropePosAttr = new THREE.BufferAttribute(ropePositions, 3);
+  ropePosAttr.setUsage(THREE.DynamicDrawUsage);
+  ropeGeo.setAttribute('position', ropePosAttr);
+  ropeGeo.setIndex(assets.ropeIndices);
+
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: 0xd9b36c,
+    emissive: 0x3b2c10,
+    emissiveIntensity: 0.35,
+    roughness: 0.85,
+    metalness: 0.05,
+  });
+  const ropeMesh = new THREE.Mesh(ropeGeo, ropeMat);
+  ropeMesh.name = 'remote_sar_37_tow_rope';
+  ropeMesh.frustumCulled = false;
+  ropeMesh.castShadow = false;
+  ropeMesh.receiveShadow = false;
+  scene.add(ropeMesh);
+
+  // Local scratch vectors so multiple remote tugs never allocate per frame
+  const sternPos = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const worldUp = new THREE.Vector3(0, 1, 0);
+  const fallbackSide = new THREE.Vector3(1, 0, 0);
+  const centers: THREE.Vector3[] = Array.from(
+    { length: ROPE_SEGMENTS + 1 },
+    () => new THREE.Vector3(),
+  );
+
+  const setVisible = (visible: boolean): void => {
+    sarRoot.visible = visible;
+    ropeMesh.visible = visible;
+  };
+
+  const update = (
+    elapsedSeconds: number,
+    towedX: number,
+    towedZ: number,
+    towedYaw: number,
+    towedBowWorldPos: THREE.Vector3,
+    waveIntensity: number,
+    nightFactor: number,
+  ): void => {
+    if (!sarRoot.visible) return;
+
+    const sinY = Math.sin(towedYaw);
+    const cosY = Math.cos(towedYaw);
+    const tugX = towedX - sinY * REMOTE_SAR_LEAD_DISTANCE;
+    const tugZ = towedZ - cosY * REMOTE_SAR_LEAD_DISTANCE;
+
+    const bowH = getWaveHeightAndNormal(
+      tugX - sinY * 4.5,
+      tugZ - cosY * 4.5,
+      elapsedSeconds,
+      waveIntensity,
+    ).height;
+    const sternH = getWaveHeightAndNormal(
+      tugX + sinY * 4.5,
+      tugZ + cosY * 4.5,
+      elapsedSeconds,
+      waveIntensity,
+    ).height;
+    const stbdH = getWaveHeightAndNormal(
+      tugX + cosY * 1.8,
+      tugZ - sinY * 1.8,
+      elapsedSeconds,
+      waveIntensity,
+    ).height;
+    const portH = getWaveHeightAndNormal(
+      tugX - cosY * 1.8,
+      tugZ + sinY * 1.8,
+      elapsedSeconds,
+      waveIntensity,
+    ).height;
+
+    const avgY = (bowH + sternH) * 0.5 - 0.08;
+    const pitch = THREE.MathUtils.clamp(Math.atan2(bowH - sternH, 9.0) * 0.78, -0.26, 0.26);
+    const roll = THREE.MathUtils.clamp(Math.atan2(stbdH - portH, 3.6) * 0.72, -0.3, 0.3);
+
+    sarRoot.position.set(tugX, avgY, tugZ);
+    sarRoot.rotation.set(pitch, towedYaw, roll);
+    sarRoot.updateMatrixWorld(true);
+
+    // Flashing orange-red warning beacon (pure emissive + additive halo sprite, 0 PointLight)
+    const strobe = 0.5 + 0.5 * Math.sin(elapsedSeconds * 8.2);
+    const pulse = strobe * strobe;
+    beaconMat.emissiveIntensity = 1.8 + pulse * 4.4;
+    haloMat.opacity = 0.48 + pulse * (0.42 + nightFactor * 0.1);
+    const haloScale = 3.2 + pulse * 2.8;
+    haloSprite.scale.set(haloScale, haloScale, 1);
+
+    // Update 12-segment 3D catenary tow rope from SAR-37 stern bitt to remote boat bow
+    sternPos.copy(SAR_STERN_BITT_LOCAL).applyMatrix4(sarRoot.matrixWorld);
+    const sag = 1.45 + 0.2 * Math.sin(elapsedSeconds * 2.2);
+
+    for (let i = 0; i <= ROPE_SEGMENTS; i++) {
+      const t = i / ROPE_SEGMENTS;
+      const c = centers[i];
+      c.lerpVectors(sternPos, towedBowWorldPos, t);
+      c.y -= 4.0 * sag * t * (1 - t);
+      if (t > 0.1 && t < 0.9) {
+        const wy = getWaveHeightAndNormal(c.x, c.z, elapsedSeconds, waveIntensity).height;
+        if (c.y < wy - 0.12) {
+          c.y = wy - 0.12;
+        }
+      }
+    }
+
+    const posArr = ropePosAttr.array as Float32Array;
+    for (let i = 0; i <= ROPE_SEGMENTS; i++) {
+      const pPrev = centers[Math.max(0, i - 1)];
+      const pNext = centers[Math.min(ROPE_SEGMENTS, i + 1)];
+      tan.subVectors(pNext, pPrev);
+      if (tan.lengthSq() < 1e-6) {
+        tan.set(0, 0, 1);
+      } else {
+        tan.normalize();
+      }
+      side.crossVectors(tan, worldUp);
+      if (side.lengthSq() < 1e-4) {
+        side.crossVectors(tan, fallbackSide);
+      }
+      side.normalize();
+      up.crossVectors(side, tan).normalize();
+
+      const center = centers[i];
+      for (let s = 0; s < ROPE_RADIAL_SIDES; s++) {
+        const ang = (s / ROPE_RADIAL_SIDES) * Math.PI * 2;
+        const cosA = Math.cos(ang) * ROPE_RADIUS;
+        const sinA = Math.sin(ang) * ROPE_RADIUS;
+        const vIdx = (i * ROPE_RADIAL_SIDES + s) * 3;
+        posArr[vIdx] = center.x + side.x * cosA + up.x * sinA;
+        posArr[vIdx + 1] = center.y + side.y * cosA + up.y * sinA;
+        posArr[vIdx + 2] = center.z + side.z * cosA + up.z * sinA;
+      }
+    }
+    ropePosAttr.needsUpdate = true;
+    ropeGeo.computeVertexNormals();
+  };
+
+  const dispose = (): void => {
+    scene.remove(sarRoot);
+    scene.remove(ropeMesh);
+    beaconMat.dispose();
+    haloMat.dispose();
+    ropeGeo.dispose();
+    ropeMat.dispose();
+  };
+
+  return { setVisible, update, dispose };
+}

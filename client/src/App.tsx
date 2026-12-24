@@ -629,6 +629,9 @@ export function App() {
       onLocalSosCancel: () => {
         multiplayerClientRef.current?.sendSosCancel();
       },
+      onLocalTowStateChange: (active) => {
+        multiplayerClientRef.current?.sendTowState(active);
+      },
     });
     engineRef.current = engine;
     engine.setSonarVisible(!detectTouchDevice() && window.innerWidth >= 768);
@@ -914,6 +917,9 @@ export function App() {
       },
       onSosCancelled: (pkt) => {
         engineRef.current?.clearRemoteSos(pkt.playerId);
+      },
+      onTowState: (pkt) => {
+        engineRef.current?.setRemoteTowingActive(pkt.playerId, pkt.active);
       },
       onSessionRejected: (code) => {
         engineRef.current?.setMultiplayerActive(false);

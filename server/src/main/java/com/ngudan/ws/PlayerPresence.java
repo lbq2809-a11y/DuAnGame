@@ -31,6 +31,7 @@ public final class PlayerPresence {
     public volatile boolean sosActive = false;
     public volatile String sosReason = "";
     public volatile long sosStartedAtMs = 0L;
+    public volatile boolean towingActive = false;
     public volatile long lastHornBroadcastMs = 0L;
     public volatile long lastChatSentMs = 0L;
     public volatile long updatedAtMs;

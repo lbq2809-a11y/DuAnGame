@@ -10,7 +10,13 @@ import { SosFlareVisual } from '../effects/SosFlareVisual';
 import { createBoatVisualRig, type BoatVisualRig } from '../entities/BoatModel';
 import type { SkyLightingState } from '../environment/SkySystem';
 import type { BoatControllerState } from '../physics/BoatController';
+import {
+  createRemoteSarTugVisual,
+  type RemoteSarTugVisual,
+} from '../systems/RescueSystem';
 import { getWaveHeightAndNormal } from '../utils/WaveMath';
+
+const REMOTE_BOW_ATTACH_LOCAL = new THREE.Vector3(0, 1.85, -7.45);
 
 const MAX_REMOTE_NET_VERTS = 40;
 const NAMEPLATE_VISIBLE_DIST = 260;
@@ -64,6 +70,8 @@ interface RemoteBoatEntry {
   sosActive: boolean;
   sosReason: string;
   sosFlare: SosFlareVisual;
+  towingActive: boolean;
+  towVisual: RemoteSarTugVisual | null;
 
   // Visual overlays (strictly ZERO PointLights, ZERO shadow casters!)
   nameplateSprite: THREE.Sprite;
@@ -192,6 +200,7 @@ export class RemoteBoatsManager {
   private readonly sharedWaterGlowTex: THREE.CanvasTexture;
   private readonly sharedWaterGlowGeo: THREE.PlaneGeometry;
   private readonly tempLampColor = new THREE.Color();
+  private readonly scratchBowWorld = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -259,6 +268,8 @@ export class RemoteBoatsManager {
         entry.sosActive = Boolean(p.sosActive);
         entry.sosReason = p.sosReason || '';
         entry.sosFlare.setActive(entry.sosActive);
+        entry.towingActive = Boolean(p.towingActive);
+        this.syncRemoteTowVisual(entry);
 
         if (entry.boatCode !== p.boatCode) {
           entry.boatCode = p.boatCode;
@@ -342,6 +353,26 @@ export class RemoteBoatsManager {
     entry.sosActive = false;
     entry.sosReason = '';
     entry.sosFlare.setActive(false);
+  }
+
+  /** Immediately toggles the remote SAR-37 tugboat & 3D tow cable on a specific remote vessel. */
+  public setRemoteTowingActive(playerId: number | string, active: boolean): void {
+    const entry = this.boats.get(String(playerId));
+    if (!entry) return;
+    entry.towingActive = active;
+    this.syncRemoteTowVisual(entry);
+  }
+
+  private syncRemoteTowVisual(entry: RemoteBoatEntry): void {
+    if (entry.towingActive) {
+      if (!entry.towVisual) {
+        entry.towVisual = createRemoteSarTugVisual(this.scene);
+      }
+      entry.towVisual.setVisible(true);
+    } else if (entry.towVisual) {
+      entry.towVisual.dispose();
+      entry.towVisual = null;
+    }
   }
 
   public removePlayer(playerId: number | string): void {
@@ -465,9 +496,24 @@ export class RemoteBoatsManager {
         entry.waterGlowDisc.visible = false;
       }
 
-      // 5. Floating Nameplate visibility (auto-hide beyond 260m) & 3D Red SOS Flare
+      // 5. Floating Nameplate visibility (auto-hide beyond 260m), 3D Red SOS Flare & Remote SAR-37 Tow Tug
       if (entry.sosActive) {
         entry.sosFlare.update(elapsedSeconds, entry.currX, entry.currZ, centerWave.height);
+      }
+      if (entry.towingActive && entry.towVisual) {
+        entry.rig.root.updateMatrixWorld(true);
+        this.scratchBowWorld
+          .copy(REMOTE_BOW_ATTACH_LOCAL)
+          .applyMatrix4(entry.rig.root.matrixWorld);
+        entry.towVisual.update(
+          elapsedSeconds,
+          entry.currX,
+          entry.currZ,
+          entry.currYaw,
+          this.scratchBowWorld,
+          waveIntensity,
+          nightFactor,
+        );
       }
       const camDx = camera.position.x - entry.currX;
       const camDz = camera.position.z - entry.currZ;
@@ -694,6 +740,7 @@ export class RemoteBoatsManager {
         lightOn: entry.lightOn,
         sosActive: entry.sosActive,
         sosReason: entry.sosReason,
+        towingActive: entry.towingActive,
         distanceMeters: Math.sqrt(distSq),
       });
     }
@@ -830,6 +877,8 @@ export class RemoteBoatsManager {
         f.setActive(Boolean(p.sosActive));
         return f;
       })(),
+      towingActive: Boolean(p.towingActive),
+      towVisual: p.towingActive ? createRemoteSarTugVisual(this.scene) : null,
       nameplateSprite,
       nameplateCanvas,
       nameplateTex,
@@ -857,6 +906,10 @@ export class RemoteBoatsManager {
 
     entry.rig.dispose();
     entry.sosFlare.dispose();
+    if (entry.towVisual) {
+      entry.towVisual.dispose();
+      entry.towVisual = null;
+    }
     entry.nameplateTex.dispose();
     entry.nameplateMat.dispose();
     entry.rackHaloMat.dispose();

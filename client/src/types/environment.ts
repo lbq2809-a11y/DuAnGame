@@ -168,6 +168,8 @@ export interface SonarRemoteBoatBlip {
   /** True when this remote vessel is currently broadcasting an active SOS distress flare */
   sosActive?: boolean;
   sosReason?: string;
+  /** True when this remote vessel is currently being towed back to port by SAR-37 */
+  towingActive?: boolean;
   distanceMeters?: number;
 }
 

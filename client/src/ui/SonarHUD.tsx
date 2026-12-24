@@ -377,6 +377,29 @@ export function SonarHUD({ sonar, visible, compact = false, onToggleVisible }: S
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+
+        // Orange SAR rescue tug dot & label ahead of any online vessel being towed to port
+        if (rb.towingActive) {
+          const towPulse = 0.65 + 0.35 * Math.sin(elapsedSec * 7.5);
+          ctx.fillStyle = `rgba(249, 115, 22, ${0.4 + towPulse * 0.45})`;
+          ctx.beginPath();
+          ctx.arc(0, -10.5, 5.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#f97316';
+          ctx.strokeStyle = '#ffedd5';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(0, -10.5, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.rotate(rb.relYaw);
+          ctx.font = 'bold 7px ui-monospace, SFMono-Regular, monospace';
+          ctx.fillStyle = '#fdba74';
+          ctx.textAlign = 'center';
+          ctx.fillText('SAR', 0, -14.5);
+        }
         ctx.restore();
       }
 

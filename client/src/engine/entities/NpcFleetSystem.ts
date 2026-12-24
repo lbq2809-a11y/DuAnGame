@@ -489,8 +489,123 @@ function normalizeVietnamese(raw: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9?\s]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
 }
+
+/**
+ * Matches multi-word phrases and short standalone tokens safely using space boundaries
+ * so tokens like "ca", "da", "dau", "mo", "re", "hi", "cho" never trigger false substrings
+ * (e.g. "da" won't match "dang", "dau" won't match "o dau", "ca" won't match "cach").
+ */
+function hasAnyKeyword(norm: string, keywords: readonly string[]): boolean {
+  const padded = ` ${norm.replace(/\?/g, ' ')} `;
+  for (let i = 0; i < keywords.length; i++) {
+    const kw = keywords[i];
+    if (padded.includes(` ${kw} `)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const FISH_INTENT_KEYWORDS = [
+  'o dau',
+  'o mo',
+  'cho mo',
+  'huong mo',
+  'mo rua',
+  'dau rua',
+  'tim ca',
+  'bat ca',
+  'cau o',
+  'ra mo',
+  'chi cho',
+  'chi bai',
+  'bai ca',
+  'dan ca',
+  'luong ca',
+  'ca com',
+  'ca nuc',
+  'ca trich',
+  'ca ngu',
+  'ca thu',
+  'sonar',
+  'ca',
+  'bai',
+  'dan',
+  'luong',
+] as const;
+
+const MARKET_INTENT_KEYWORDS = [
+  'gia ca',
+  'sot gia',
+  'bao nhieu',
+  'may tien',
+  'thu mua',
+  'ban ca',
+  'gia',
+  'ban',
+  'cho',
+  'dat',
+  're',
+] as const;
+
+const WEATHER_INTENT_KEYWORDS = [
+  'thoi tiet',
+  'bao',
+  'mua',
+  'gio',
+  'song',
+  'troi',
+  'rang',
+] as const;
+
+const RESCUE_SUPPLY_INTENT_KEYWORDS = [
+  'het dau',
+  'da lanh',
+  'sua tau',
+  'cuu ho',
+  'dau',
+  'da',
+  'sua',
+  'cuu',
+  'sos',
+  'hong',
+  'het',
+] as const;
+
+const GREETING_INTENT_KEYWORDS = [
+  'chao',
+  'hi',
+  'hello',
+  'alo',
+  'anh em',
+  'may bac',
+  'ba con',
+  'o lan',
+  'bac nam',
+  'anh tu',
+  'chu bay',
+  'cau tam',
+  'bac toan',
+  'anh dung',
+  'minh phat',
+  'khoe khong',
+  'di mo',
+] as const;
+
+const QUESTION_FALLBACK_KEYWORDS = [
+  'rua',
+  'chi',
+  'rang',
+  'khong',
+  'nhi',
+  'vay',
+  'the',
+  'sao',
+] as const;
 
 function createRadialGlowTexture(innerRgba: string, midRgba: string, size = 128): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -595,6 +710,7 @@ export class NpcFleetSystem {
   private banterHostEnabled = true;
   private banterTimerSec = 28; // First lively conversation arrives quickly (~28s in)
   private lastBanterScriptId = '';
+  private replyCooldownSec = 0; // Strictly separate 3s cooldown ONLY for direct player replies
   private achievementReplyCooldown = 0;
   private leaderboardTickSec = 72;
   private radioSeq = 0;
@@ -795,102 +911,103 @@ export class NpcFleetSystem {
   }
 
   /**
-   * Naturally responds to a player's VHF text message (~60% chance when few real players are online;
-   * higher ~75% in solo/Offline so solo captains always feel lively companionship).
+   * Always responds to the local player's VHF chat message (100% chance when < 5 real players online),
+   * completely independent of ambient `banter` cooldown or `banterHostEnabled`.
+   * Only uses a short 3s reply-only anti-spam cooldown. Understands accent-insensitive Vietnamese
+   * and Nghệ An / Central-Vietnam fisherman phrasing.
    */
   public handlePlayerChatMessage(
     rawText: string,
     playerBoatCode: string,
     onlineRemoteCount: number,
+    playerX = 0,
+    playerZ = 0,
   ): void {
     if (this.entries.length === 0) return;
-    // Step back when the room already has plenty of real human captains chatting
-    if (onlineRemoteCount >= 4) return;
-    const replyChance = onlineRemoteCount === 0 ? 0.72 : 0.6;
-    if (Math.random() > replyChance) return;
+    if (this.replyCooldownSec > 0) return;
+
+    // 100% reply rate when room has < 5 real players (i.e. < 4 remote peers); taper gently when crowded
+    if (onlineRemoteCount >= 4 && Math.random() > 0.35) {
+      return;
+    }
 
     const norm = normalizeVietnamese(rawText);
-    const speaker = this.entries[Math.floor(Math.random() * this.entries.length)].profile;
+    if (!norm) return;
+
+    this.replyCooldownSec = 3.0;
+
+    // Pick a specific captain if the player called them by name, otherwise pick a random active NPC
+    let speaker = this.entries[Math.floor(Math.random() * this.entries.length)].profile;
+    for (const entry of this.entries) {
+      const shortNorm = normalizeVietnamese(entry.profile.shortName);
+      const dispNorm = normalizeVietnamese(entry.profile.displayName);
+      if (hasAnyKeyword(norm, [shortNorm, dispNorm])) {
+        speaker = entry.profile;
+        break;
+      }
+    }
 
     let reply: string;
 
-    if (
-      norm.includes('ca o dau') ||
-      norm.includes('o dau') ||
-      norm.includes('bai ca') ||
-      norm.includes('luong ca') ||
-      norm.includes('ca com') ||
-      norm.includes('ca nuc') ||
-      norm.includes('ca trich') ||
-      norm.includes('ca ngu') ||
-      norm.includes('chi bai')
-    ) {
-      const report = this.lastFishSystem?.getRandomActiveSchoolReport() ?? null;
-      if (report) {
-        reply = `${playerBoatCode} ơi, tui mới thấy đàn ${report.speciesName} dày ở ${report.bearingLabel}, cách cảng khoảng ${report.distanceFromPort}m đó, chạy qua mau đi!`;
+    if (hasAnyKeyword(norm, FISH_INTENT_KEYWORDS)) {
+      const nearest = this.lastFishSystem?.getNearestActiveSchoolReport(playerX, playerZ) ?? null;
+      if (nearest) {
+        const templates = [
+          `Ngoài hướng ${nearest.directionLabel} cách khoảng ${nearest.distanceMeters}m đang có đàn ${nearest.speciesName} dày lắm ${playerBoatCode} ơi, chạy ra mà vây!`,
+          `Báo ${playerBoatCode}: Sonar tui mới quét thấy đàn ${nearest.speciesName} cách tàu bác tầm ${nearest.distanceMeters}m hướng ${nearest.directionLabel} đó, ra đánh liền đi!`,
+          `Ra hướng ${nearest.directionLabel} tầm ${nearest.distanceMeters}m đi ${playerBoatCode}, đàn ${nearest.speciesName} đang nổi gần mặt nước ngoài nớ nhiều lắm!`,
+        ];
+        reply = templates[Math.floor(Math.random() * templates.length)];
       } else {
-        reply = `Chạy thẳng hướng Bắc qua hàng phao cửa lạch tầm 200m là hay có cá cơm với cá nục lắm ${playerBoatCode} ạ!`;
+        const report = this.lastFishSystem?.getRandomActiveSchoolReport() ?? null;
+        if (report) {
+          reply = `${playerBoatCode} ơi, tui mới thấy đàn ${report.speciesName} dày ở ${report.bearingLabel}, cách cảng khoảng ${report.distanceFromPort}m đó, chạy qua mau đi!`;
+        } else {
+          reply = `Chạy thẳng hướng Bắc qua hàng phao Cửa biển Quỳnh Lập tầm 200m là hay có cá cơm với cá nục lắm ${playerBoatCode} ạ!`;
+        }
       }
-    } else if (
-      norm.includes('bao') ||
-      norm.includes('thoi tiet') ||
-      norm.includes('mua') ||
-      norm.includes('song') ||
-      norm.includes('gio')
-    ) {
-      if (this.lastWeatherState === 'STORM' || this.lastStormWarningSec > 0) {
-        reply = `Thời tiết xấu lắm rồi ${playerBoatCode} ơi, gió giật sóng lớn, tranh thủ chạy về Cảng cá Quỳnh Lập trú cho chắc ăn!`;
-      } else if (this.lastWeatherState === 'RAIN') {
-        reply = `Đang có mưa rào nhẹ ${playerBoatCode} ạ, sóng hơi nhấp nhô chút nhưng cá ngừ lại chịu nổi sát mặt lắm đó!`;
-      } else {
-        reply = `Biển lúc này đang êm đẹp lắm ${playerBoatCode} ơi, tranh thủ ra khơi làm vài mẻ cho đầy hầm đi!`;
-      }
-    } else if (
-      norm.includes('gia ca') ||
-      norm.includes('gia') ||
-      norm.includes('cho') ||
-      norm.includes('ban ca') ||
-      norm.includes('tien')
-    ) {
+    } else if (hasAnyKeyword(norm, MARKET_INTENT_KEYWORDS)) {
       const best = this.findTopPricedSpecies();
       if (best) {
         reply = `Hôm nay Chợ cá Quỳnh Lập đang thu mua ${best.name} cao nhất tầm ${best.price.toLocaleString('vi-VN')} đ/kg đó ${playerBoatCode}, nhớ giữ đá lạnh cho cá tươi nhé!`;
       } else {
         reply = `Giá cá trong cảng đổi vào 6 giờ sáng mỗi ngày đó ${playerBoatCode}, giữ độ tươi trên 95% còn được cộng thêm 5% giá!`;
       }
-    } else if (
-      norm.includes('dau') ||
-      norm.includes('da lanh') ||
-      norm.includes('het') ||
-      norm.includes('cuu') ||
-      norm.includes('sua')
-    ) {
-      reply = `Nếu lỡ cạn dầu hay hư vỏ ngoài khơi cứ bấm nút SOS trên VHF 16, anh em Quỳnh Lập chạy qua ứng cứu liền nha ${playerBoatCode}!`;
-    } else if (
-      norm.includes('chao') ||
-      norm.includes('alo') ||
-      norm.includes('hello') ||
-      norm.includes('hi') ||
-      norm.includes('anh em') ||
-      norm.includes('ba con')
-    ) {
+    } else if (hasAnyKeyword(norm, WEATHER_INTENT_KEYWORDS)) {
+      if (this.lastWeatherState === 'STORM' || this.lastStormWarningSec > 0) {
+        reply = `Thời tiết xấu lắm rồi ${playerBoatCode} ơi, gió giật sóng lớn, tranh thủ chạy về Cảng cá Quỳnh Lập trú cho chắc ăn!`;
+      } else if (this.lastWeatherState === 'RAIN') {
+        reply = `Đang có mưa rào nhẹ ${playerBoatCode} ạ, sóng hơi nhấp nhô chút nhưng cá ngừ lại dạn tiếng máy nổi sát mặt lắm đó!`;
+      } else {
+        reply = `Biển lúc này đang êm đẹp lắm ${playerBoatCode} ơi, tranh thủ ra khơi làm vài mẻ cho đầy hầm đi!`;
+      }
+    } else if (hasAnyKeyword(norm, RESCUE_SUPPLY_INTENT_KEYWORDS)) {
+      reply = `Nếu lỡ cạn dầu hay hư vỏ ngoài khơi cứ bấm nút SOS trên VHF 16, anh em Quỳnh Lập hoặc tàu SAR-37 chạy qua ứng cứu liền nha ${playerBoatCode}!`;
+    } else if (hasAnyKeyword(norm, GREETING_INTENT_KEYWORDS)) {
       const greetings = [
-        `Chào thuyền trưởng ${playerBoatCode} nha! Chúc bác chuyến này ra khơi thuận buồm xuôi gió, đầy ắp hầm cá!`,
-        `Alo nghe rõ tàu ${playerBoatCode}! Hôm nay anh em Quỳnh Lập ra khơi đông vui quá, cùng cố gắng nha!`,
-        `Chào ${playerBoatCode}! Cứ bám Sonar mà vây lưới, cần hỏi bãi cá hay giá chợ cứ hú kênh 16 nhé!`,
+        `Chào thuyền trưởng ${playerBoatCode} nha! ${speaker.shortName} nghe rõ kênh 16 đây, chúc bác chuyến này thuận buồm xuôi gió, đầy ắp hầm cá!`,
+        `Alo nghe rõ tàu ${playerBoatCode}! Hôm nay anh em Quỳnh Lập ra khơi đông vui quá, cần hỏi bãi cá ở mô cứ hú tui nghe!`,
+        `Chào bác ${playerBoatCode}! Cứ bám Sonar mà vây lưới, hỏi bãi cá hay giá chợ cứ nhắn tự nhiên nhé!`,
       ];
       reply = greetings[Math.floor(Math.random() * greetings.length)];
+    } else if (norm.includes('?') || hasAnyKeyword(norm, QUESTION_FALLBACK_KEYWORDS)) {
+      const questionFallbacks = [
+        `Nghe rõ rồi ${playerBoatCode} ơi! Hôm nay biển Quỳnh Lập khá thuận lợi, bác cứ mở Sonar soi hướng Bắc hoặc hỏi tui "cá ở mô" để tui chỉ bãi cho nha!`,
+        `À ý bác hỏi chuyện đánh bắt phải không ${playerBoatCode}? Cứ bám đàn cá gần nhất, đêm bật đèn [L] gom cá rồi thả lưới [F] là ấm no liền!`,
+        `Tàu ${speaker.boatCode} nghe rõ bác ${playerBoatCode}! Có gì cần hỏi bãi cá, giá chợ hay thời tiết cứ nhắn lại tui trả lời liền nghe!`,
+      ];
+      reply = questionFallbacks[Math.floor(Math.random() * questionFallbacks.length)];
     } else {
       const genericReplies = [
         `Nghe rõ rồi ${playerBoatCode} ơi! Tàu ${speaker.boatCode} tui cũng đang quần thảo ngoài này, chúc bác trúng mẻ lớn nha!`,
         `Chuẩn luôn ${playerBoatCode} ạ! Lát vô Cảng cá Quỳnh Lập bán cá xong anh em giao lưu nước chè nhé!`,
-        `Ok bác ${playerBoatCode}, giữ liên lạc kênh 16 nha, có đàn cá lớn nào tui hú liền!`,
+        `Ok bác ${playerBoatCode}, giữ liên lạc kênh 16 nha, có đàn cá lớn mô tui hú liền!`,
       ];
       reply = genericReplies[Math.floor(Math.random() * genericReplies.length)];
     }
 
     this.scheduledVhfQueue.push({
-      delaySec: 2.0 + Math.random() * 2.0,
+      delaySec: 1.5 + Math.random() * 1.4,
       speaker,
       text: reply,
       source: 'reply',
@@ -957,6 +1074,9 @@ export class NpcFleetSystem {
     this.lastStormWarningSec = stormWarningSeconds;
     this.lastMarketQuotes = marketQuotes;
 
+    if (this.replyCooldownSec > 0) {
+      this.replyCooldownSec = Math.max(0, this.replyCooldownSec - dt);
+    }
     if (this.achievementReplyCooldown > 0) {
       this.achievementReplyCooldown = Math.max(0, this.achievementReplyCooldown - dt);
     }

@@ -26,4 +26,5 @@ public class ClientStateMessage {
 
     public Boolean hornActive;
     public Boolean active;
+    public Boolean towingActive;
 }

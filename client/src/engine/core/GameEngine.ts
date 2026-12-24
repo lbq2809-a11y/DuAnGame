@@ -69,6 +69,7 @@ export interface GameEngineOptions {
   onTripSummary?: (summary: TripSummaryData) => void;
   onLocalSosStart?: (reason: string) => void;
   onLocalSosCancel?: () => void;
+  onLocalTowStateChange?: (active: boolean) => void;
 }
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -154,9 +155,11 @@ export class GameEngine {
   private readonly onTripSummary?: (summary: TripSummaryData) => void;
   private readonly onLocalSosStart?: (reason: string) => void;
   private readonly onLocalSosCancel?: () => void;
+  private readonly onLocalTowStateChange?: (active: boolean) => void;
   private localSosActive = false;
   private localSosReason = '';
   private localSosElapsedSec = 0;
+  private lastSyncedTowingActive = false;
   private sonarVisible = true;
   private multiplayerSyncActive = false;
   private lastRescuePhase: RescuePhase = 'IDLE';
@@ -225,6 +228,7 @@ export class GameEngine {
     this.onTripSummary = options.onTripSummary;
     this.onLocalSosStart = options.onLocalSosStart;
     this.onLocalSosCancel = options.onLocalSosCancel;
+    this.onLocalTowStateChange = options.onLocalTowStateChange;
     this.audioSystem = new AudioSystem();
 
     const width = Math.max(this.container.clientWidth, 1);
@@ -752,6 +756,11 @@ export class GameEngine {
     this.onLocalHornChange?.(effective);
   }
 
+  private isLocalTowingActive(): boolean {
+    const tel = this.rescueSystem.getTelemetry();
+    return tel.mode === 'TOW_TO_PORT' && tel.phase !== 'IDLE' && tel.phase !== 'DEPARTING';
+  }
+
   /** Builds a compact outgoing state snapshot for the 10 Hz Multiplayer WebSocket sender. */
   public getLocalMultiplayerState(): LocalVesselOutgoingState {
     const levels = this.upgradeSystem.getLevels();
@@ -772,6 +781,7 @@ export class GameEngine {
       radarLevel: levels.sonarFuel,
       netState: ps.phase,
       netPoints,
+      towingActive: this.isLocalTowingActive(),
     };
   }
 
@@ -951,6 +961,11 @@ export class GameEngine {
     this.telemetryDirty = true;
   }
 
+  public setRemoteTowingActive(playerId: number | string, active: boolean): void {
+    if (this.disposed) return;
+    this.remoteBoatsManager.setRemoteTowingActive(playerId, active);
+  }
+
   /** Plays a gentle VHF radio squelch cue when a new Channel 16 text message arrives. */
   public playVhfChatSquelch(): void {
     if (this.disposed) return;
@@ -961,7 +976,13 @@ export class GameEngine {
   public notifyPlayerChatSent(text: string): void {
     if (this.disposed) return;
     const onlineRemotes = this.multiplayerSyncActive ? this.remoteBoatsManager.getRemoteCount() : 0;
-    this.npcFleetSystem.handlePlayerChatMessage(text, this.currentBoatCode, onlineRemotes);
+    this.npcFleetSystem.handlePlayerChatMessage(
+      text,
+      this.currentBoatCode,
+      onlineRemotes,
+      this.boatController.state.x,
+      this.boatController.state.z,
+    );
   }
 
   /**
@@ -2097,6 +2118,12 @@ export class GameEngine {
         this.audioSystem.playVhfSquelch();
       }
       this.lastRescuePhase = rescueTelemetry.phase;
+    }
+    const towNow = this.isLocalTowingActive();
+    if (towNow !== this.lastSyncedTowingActive) {
+      this.lastSyncedTowingActive = towNow;
+      this.onLocalTowStateChange?.(towNow);
+      this.onLocalImmediateSync?.();
     }
     const psAudio = this.purseSeineSystem.getTelemetry();
     const nearestSchoolForPing = this.sonarVisible

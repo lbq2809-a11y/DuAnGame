@@ -32,6 +32,7 @@ export interface RemotePlayerState {
   speaking: boolean;
   sosActive: boolean;
   sosReason: string;
+  towingActive: boolean;
 }
 
 export interface VhfAudioPacket {
@@ -73,6 +74,12 @@ export interface SosResolvedPacket {
 export interface SosCancelledPacket {
   playerId: number;
   boatCode: string;
+}
+
+export interface TowStatePacket {
+  playerId: number;
+  boatCode: string;
+  active: boolean;
 }
 
 export interface VoiceSpeakingEvent {
@@ -138,6 +145,7 @@ export interface LocalVesselOutgoingState {
   radarLevel: number;
   netState: PurseSeinePhase;
   netPoints: [number, number][];
+  towingActive?: boolean;
 }
 
 export interface MultiplayerClientCallbacks {
@@ -162,6 +170,7 @@ export interface MultiplayerClientCallbacks {
   onSosAlert?: (packet: SosAlertPacket) => void;
   onSosResolved?: (packet: SosResolvedPacket) => void;
   onSosCancelled?: (packet: SosCancelledPacket) => void;
+  onTowState?: (packet: TowStatePacket) => void;
   onSessionRejected?: (code: number, reason: string) => void;
 }
 
@@ -396,6 +405,7 @@ export class MultiplayerClient {
       lightsLevel: state.lightsLevel,
       radarLevel: state.radarLevel,
       netState: state.netState,
+      towingActive: Boolean(state.towingActive),
     };
     if (state.netState !== 'IDLE' && state.netPoints.length > 0) {
       payload.netPoints = downsampleNetPoints(state.netPoints);
@@ -485,6 +495,10 @@ export class MultiplayerClient {
 
   public sendSosAssist(targetId: number): void {
     this.sendRawJson({ type: 'sos_assist', targetId });
+  }
+
+  public sendTowState(active: boolean): void {
+    this.sendRawJson({ type: 'tow_state', active });
   }
 
   private sendRawJson(payload: Record<string, unknown>): void {
@@ -630,6 +644,7 @@ export class MultiplayerClient {
           speaking: Boolean(p.speaking),
           sosActive: Boolean(p.sosActive),
           sosReason: typeof p.sosReason === 'string' ? p.sosReason : '',
+          towingActive: Boolean(p.towingActive),
         });
       }
 
@@ -786,6 +801,12 @@ export class MultiplayerClient {
       this.callbacks.onSosCancelled?.({
         playerId: Number(parsed.playerId) || 0,
         boatCode: typeof parsed.boatCode === 'string' ? parsed.boatCode : 'NA-00000-TS',
+      });
+    } else if (type === 'tow_state') {
+      this.callbacks.onTowState?.({
+        playerId: Number(parsed.playerId) || 0,
+        boatCode: typeof parsed.boatCode === 'string' ? parsed.boatCode : 'NA-00000-TS',
+        active: Boolean(parsed.active),
       });
     } else if (type === 'CHAT_HISTORY') {
       const rawArr = Array.isArray(parsed.messages) ? parsed.messages : [];

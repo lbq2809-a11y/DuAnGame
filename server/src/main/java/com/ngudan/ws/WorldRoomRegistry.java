@@ -288,6 +288,9 @@ public class WorldRoomRegistry {
             case "sos_cancel" -> handleSosCancel(client);
             case "sos_assist" -> handleSosAssist(client, root);
 
+            // --- Synchronized 3D Rescue Towing Vessel & Tow Rope ---
+            case "tow_state" -> handleTowState(client, root);
+
             // --- Walkie-Talkie VHF Audio Broadcast over WebSocket ---
             case "vhf_audio" -> handleVhfAudioBroadcast(client, root);
             case "VOICE_SPEAKING" -> handleVoiceSpeaking(client, root);
@@ -420,6 +423,19 @@ public class WorldRoomRegistry {
         ev.put("playerId", sender.playerId);
         ev.put("boatCode", p.boatCode);
         broadcastEventAll(ev.toString());
+    }
+
+    private void handleTowState(ActiveClient sender, JsonNode root) {
+        boolean active = root.path("active").asBoolean(false);
+        PlayerPresence p = sender.presence;
+        p.towingActive = active;
+
+        ObjectNode ev = objectMapper.createObjectNode();
+        ev.put("type", "tow_state");
+        ev.put("playerId", sender.playerId);
+        ev.put("boatCode", p.boatCode);
+        ev.put("active", active);
+        broadcastEventExcept(sender.playerId, ev.toString());
     }
 
     private void handleSosAssist(ActiveClient rescuer, JsonNode root) {
@@ -1024,6 +1040,9 @@ public class WorldRoomRegistry {
         if (msg.hornActive != null) {
             p.hornActive = msg.hornActive;
         }
+        if (msg.towingActive != null) {
+            p.towingActive = msg.towingActive;
+        }
 
         if (msg.netState != null) {
             String ns = msg.netState;
@@ -1198,6 +1217,7 @@ public class WorldRoomRegistry {
         node.put("speaking", p.voiceSpeaking);
         node.put("sosActive", p.sosActive);
         node.put("sosReason", p.sosReason != null ? p.sosReason : "");
+        node.put("towingActive", p.towingActive);
 
         List<double[]> pts = p.netPoints;
         if (!"IDLE".equals(p.netState) && pts != null && !pts.isEmpty()) {
