@@ -22,6 +22,7 @@ import type {
 import { SosFlareVisual } from '../effects/SosFlareVisual';
 import { WakeSystem } from '../effects/WakeSystem';
 import { createBoatVisualRig, type BoatVisualRig } from '../entities/BoatModel';
+import { STEEL_TRAWLER_DIMENSIONS } from '../entities/SteelTrawlerModel';
 import { FishSystem } from '../entities/FishSystem';
 import { NpcFleetSystem } from '../entities/NpcFleetSystem';
 import { OceanSystem } from '../environment/OceanSystem';
@@ -141,6 +142,11 @@ export class GameEngine {
   private readonly sonarBuoyScratch: { x: number; z: number; isStarboardGreen: boolean }[] = [];
 
   private readonly boatInvMatrix = new THREE.Matrix4();
+  private readonly steelMaskScaleMatrix = new THREE.Matrix4().makeScale(
+    1 / STEEL_TRAWLER_DIMENSIONS.maskScaleX,
+    1 / STEEL_TRAWLER_DIMENSIONS.maskScaleY,
+    1 / STEEL_TRAWLER_DIMENSIONS.maskScaleZ,
+  );
   private readonly buoyNormal = new THREE.Vector3(0, 1, 0);
   private readonly buoyWaveQuat = new THREE.Quaternion();
   private readonly buoyImpactQuat = new THREE.Quaternion();
@@ -1040,6 +1046,7 @@ export class GameEngine {
   ): void {
     if (this.disposed) return;
     this.upgradeSystem.setLevels(saveData.upgrades);
+    this.upgradeSystem.setShipTier(saveData.shipTier ?? 1);
     this.applyAllUpgrades();
     this.purseSeineSystem.restoreHoldState(
       saveData.cargo.bySpeciesKg,
@@ -1124,8 +1131,21 @@ export class GameEngine {
 
   private applyAllUpgrades(): void {
     const s = this.upgradeSystem.resolveStats();
-    this.boatController.applyEngineUpgrade(s.maxSpeedMs, s.accelMult, s.rudderMult);
+    const prevTier = this.boatRig.getShipTier();
+    this.boatRig.setShipTier(s.shipTier);
+    if (prevTier !== s.shipTier) {
+      this.fishingLightSystem.syncToBoatMounts();
+      this.playerBowAttachLocal.set(0, s.shipTier === 2 ? 2.4 : 1.85, s.shipTier === 2 ? -9.6 : -7.45);
+    }
+
+    this.boatController.applyEngineUpgrade(
+      s.maxSpeedMs,
+      s.accelMult,
+      s.rudderMult,
+      s.hullYawRateScale,
+    );
     this.buoyancySystem.setStormStabilizer(s.stormStabilizer);
+    this.buoyancySystem.setSteelHullRollReduction(s.steelRollReduction);
     this.wakeSystem.setEngineWakeBoost(s.wakeBoost);
     this.fishingLightSystem.applyLightUpgrade(
       s.oceanLightRadius,
@@ -1194,6 +1214,7 @@ export class GameEngine {
     this.manualWaveOverride = null;
 
     this.upgradeSystem.setLevels(loadedSave.upgrades);
+    this.upgradeSystem.setShipTier(loadedSave.shipTier ?? 1);
     this.applyAllUpgrades();
     this.purseSeineSystem.restoreHoldState(
       loadedSave.cargo.bySpeciesKg,
@@ -1323,6 +1344,7 @@ export class GameEngine {
       fuel: econ.fuelLiters,
       ice: econ.iceKg,
       hullIntegrity: econ.hullPct,
+      shipTier: this.upgradeSystem.getShipTier(),
       upgrades: this.upgradeSystem.getLevels(),
       cargo: {
         bySpeciesKg: { ...hold.bySpeciesKg },
@@ -1394,6 +1416,21 @@ export class GameEngine {
     this.upgradeSystem.applyUpgradeLevelUp(id);
     this.applyAllUpgrades();
     this.audioSystem.playPortAction('upgrade');
+    this.saveProgressNow(false);
+    this.telemetryDirty = true;
+  }
+
+  /** Commissions the Tier 2 Offshore Steel Trawler ("Tàu Vỏ Thép Quỳnh Lập") in Offline mode. */
+  public purchaseSteelShip(): void {
+    if (this.disposed || !this.isDocked) return;
+    const status = this.upgradeSystem.getSteelShipStatus();
+    if (status.isOwned || !status.isEligible) return;
+    if (!this.economySystem.spendForSteelShip(status.costVnd)) return;
+
+    this.upgradeSystem.upgradeToSteelShip();
+    this.applyAllUpgrades();
+    this.audioSystem.playPortAction('upgrade');
+    this.triggerCameraShake(0.35, 0.14);
     this.saveProgressNow(false);
     this.telemetryDirty = true;
   }
@@ -2031,6 +2068,9 @@ export class GameEngine {
     this.buoyancySystem.update(dt, this.elapsedSeconds, this.waveIntensity, boatPose);
     this.boatRig.root.updateMatrixWorld(true);
     this.boatInvMatrix.copy(this.boatRig.root.matrixWorld).invert();
+    if (this.boatRig.getShipTier() === 2) {
+      this.boatInvMatrix.premultiply(this.steelMaskScaleMatrix);
+    }
     this.oceanSystem.setBoatHullMask(this.boatInvMatrix);
 
     // 2z. Local 3D Red SOS Parachute Flare hovering 18–25m above distressed local vessel
@@ -2312,6 +2352,8 @@ export class GameEngine {
         rescue: this.rescueSystem.getTelemetry(),
         weather: this.weatherSystem.getTelemetry(),
         upgrades: this.upgradeSystem.getCardSnapshots(),
+        shipTier: this.upgradeSystem.getShipTier(),
+        steelShip: this.upgradeSystem.getSteelShipStatus(),
         stats: { ...this.stats },
         saveStatus: {
           saveSeq: this.saveSeq,

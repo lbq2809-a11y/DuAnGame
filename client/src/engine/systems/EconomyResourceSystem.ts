@@ -823,6 +823,17 @@ export class EconomyResourceSystem {
     return true;
   }
 
+  /** Deducts 35,000,000 VND to commission the Tier 2 Steel Offshore Trawler. */
+  public spendForSteelShip(costVnd: number): boolean {
+    if (costVnd <= 0 || this.moneyVnd < costVnd) return false;
+    this.moneyVnd -= costVnd;
+    this.emitAlert(
+      'success',
+      `🚢 HẠ THỦY THÀNH CÔNG: Tàu Vỏ Thép Quỳnh Lập (Đời 2) (-${formatVndShort(costVnd)})! +3.000 kg hầm cá, +15% tốc độ & -45% tròng trành!`,
+    );
+    return true;
+  }
+
   /** Restores wallet, fuel, ice, hull, freshness & market quotes from SaveSystem. */
   public restoreFromSave(data: {
     money: number;

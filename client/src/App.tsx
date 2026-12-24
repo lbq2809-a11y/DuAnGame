@@ -227,6 +227,16 @@ const INITIAL_METRICS: EngineMetrics = {
     stormWarningSeconds: 0,
   },
   upgrades: [],
+  shipTier: 1,
+  steelShip: {
+    shipTier: 1,
+    costVnd: 35_000_000,
+    qualifiedCoreCount: 0,
+    requiredCoreCount: 3,
+    requiredMinLevel: 3,
+    isEligible: false,
+    isOwned: false,
+  },
   stats: {
     totalFishCaughtKg: 0,
     totalMoneyEarnedVnd: 0,
@@ -1355,6 +1365,26 @@ export function App() {
     })();
   }, []);
 
+  const handlePurchaseSteelShip = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const session = authSessionRef.current;
+    if (!session) {
+      eng.purchaseSteelShip();
+      return;
+    }
+    void (async () => {
+      const res = await economyUpgrade(session.token, 'shipTier2');
+      if (res.ok && res.data.save) {
+        eng.applyInPlaceEconomySave(res.data.save, 'upgrade');
+        eng.notifySystemAlert('success', res.data.message);
+        setCloudSyncState('synced');
+      } else if (!res.ok) {
+        eng.notifySystemAlert('warning', res.error);
+      }
+    })();
+  }, []);
+
   const handleSaveNow = useCallback(() => {
     engineRef.current?.saveProgressNow(true);
   }, []);
@@ -1817,6 +1847,7 @@ export function App() {
         rescue={metrics.rescue}
         weather={metrics.weather}
         upgrades={metrics.upgrades}
+        steelShip={metrics.steelShip}
         stats={metrics.stats}
         dailyOrders={metrics.dailyOrders}
         npcBoatCount={metrics.npcBoatCount}
@@ -1851,6 +1882,7 @@ export function App() {
         onBuyIce={handleBuyIce}
         onRepairHull={handleRepairHull}
         onPurchaseUpgrade={handlePurchaseUpgrade}
+        onPurchaseSteelShip={handlePurchaseSteelShip}
         onClaimDailyOrder={handleClaimDailyOrder}
         onOpenAlmanac={() => setAlmanacOpen(true)}
         onSaveNow={handleSaveNow}
@@ -1904,6 +1936,7 @@ export function App() {
             boatCode: authSession?.player.boatCode ?? 'NA-90268-TS',
             money: metrics.economy.moneyVnd,
             totalFishCaughtKg: metrics.stats.totalFishCaughtKg,
+            shipTier: metrics.shipTier,
             isOnline: multiplayer.status === 'connected',
           }}
           onlinePlayerIds={onlineRemotePlayerIds}

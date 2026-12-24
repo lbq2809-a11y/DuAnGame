@@ -65,6 +65,12 @@ public class EconomyService {
     private static final double MARKET_MULT_MAX = 1.55; // +55% surge ceiling
     private static final double GOLDEN_EXTRA_MULT = 0.80; // Golden School total = 1.8x (1.0 + 0.8 bonus)
 
+    // Tier 2 Steel Offshore Trawler ("Tàu Vỏ Thép Quỳnh Lập") authoritative rules
+    public static final long STEEL_SHIP_COST_VND = 35_000_000L;
+    public static final int STEEL_SHIP_EXTRA_HOLD_KG = 3_000;
+    private static final int STEEL_SHIP_REQUIRED_CORE_COUNT = 3;
+    private static final int STEEL_SHIP_REQUIRED_MIN_LEVEL = 3;
+
     private static final long FUEL_PRICE_PER_LITER = 22_000L;
     private static final long ICE_PRICE_PER_KG = 2_500L;
     private static final long REPAIR_PRICE_PER_PCT = 25_000L;
@@ -128,7 +134,8 @@ public class EconomyService {
         // 5 core categories: Level 1 starter sum = 5 -> exempt (0%); fee 4% activates when total > 5
         int totalCoreLevel = engineLv + holdLevel + sonarLv + hullLv + netLv;
         double feeRate = totalCoreLevel > 5 ? PORT_MAINTENANCE_FEE_RATE : 0.0;
-        int maxHoldKg = FISH_CAPACITY_BY_LEVEL[holdLevel - 1];
+        int shipTier = resolveShipTier(root);
+        int maxHoldKg = FISH_CAPACITY_BY_LEVEL[holdLevel - 1] + (shipTier == 2 ? STEEL_SHIP_EXTRA_HOLD_KG : 0);
 
         ObjectNode cargoNode = ensureObject(root, "cargo");
         ObjectNode bySpecies = ensureObject(cargoNode, "bySpeciesKg");
@@ -311,9 +318,12 @@ public class EconomyService {
         return new EconomyActionResult(true, message, -costVnd, 0, root);
     }
 
-    /** Authoritative Vessel Upgrade (Core engine/hold/sonar Lv1->5, Aux lights/net Lv1->4). */
+    /** Authoritative Vessel Upgrade (Core engine/hold/sonar/hull/net Lv1->5, Aux lights Lv1->4, or Tier 2 Steel Ship). */
     @Transactional
     public EconomyActionResult purchaseUpgrade(Long playerId, String rawUpgradeKey) {
+        if ("shipTier2".equals(rawUpgradeKey)) {
+            return purchaseSteelShip(playerId);
+        }
         String upgradeKey = "sonarFuel".equals(rawUpgradeKey) ? "sonar" : rawUpgradeKey;
         if (upgradeKey == null || !UPGRADE_COSTS.containsKey(upgradeKey)) {
             return new EconomyActionResult(false, "Hạng mục nâng cấp không hợp lệ.", 0, 0, null);
@@ -359,6 +369,63 @@ public class EconomyService {
 
         String msg = "🔧 Đã nâng cấp " + UPGRADE_LABELS.get(upgradeKey) + " lên Cấp " + nextLevel + "/" + maxLevel + "!";
         return new EconomyActionResult(true, msg, -costVnd, 0, root);
+    }
+
+    /** Authoritative Tier 2 Steel Ship commissioning (35,000,000 VND; requires >= 3/5 core categories at Lv >= 3). */
+    private EconomyActionResult purchaseSteelShip(Long playerId) {
+        PlayerEntity player = PlayerEntity.findById(playerId);
+        if (player == null) {
+            return new EconomyActionResult(false, "Không tìm thấy tài khoản thuyền trưởng.", 0, 0, null);
+        }
+        PlayerSaveEntity entity = ensureSave(player);
+        ObjectNode root = parseOrCreateRoot(entity);
+
+        if (resolveShipTier(root) >= 2) {
+            return new EconomyActionResult(false, "Bạn đã sở hữu Tàu Vỏ Thép Quỳnh Lập (Đời 2) rồi.", 0, 0, root);
+        }
+
+        JsonNode upgrades = root.path("upgrades");
+        int qualified = 0;
+        if (clampCoreLevel(upgrades.path("engine").asInt(1)) >= STEEL_SHIP_REQUIRED_MIN_LEVEL) qualified++;
+        if (clampCoreLevel(upgrades.path("hold").asInt(1)) >= STEEL_SHIP_REQUIRED_MIN_LEVEL) qualified++;
+        if (resolveSonarLevel(upgrades) >= STEEL_SHIP_REQUIRED_MIN_LEVEL) qualified++;
+        if (clampCoreLevel(upgrades.path("hull").asInt(1)) >= STEEL_SHIP_REQUIRED_MIN_LEVEL) qualified++;
+        if (clampCoreLevel(upgrades.path("net").asInt(1)) >= STEEL_SHIP_REQUIRED_MIN_LEVEL) qualified++;
+
+        if (qualified < STEEL_SHIP_REQUIRED_CORE_COUNT) {
+            return new EconomyActionResult(
+                    false,
+                    "Cần nâng ít nhất 3/5 chỉ số cốt lõi lên từ Cấp 3 trở lên (hiện đạt " + qualified + "/3).",
+                    0,
+                    0,
+                    root
+            );
+        }
+
+        long money = Math.max(0L, root.path("money").asLong(0L));
+        if (money < STEEL_SHIP_COST_VND) {
+            return new EconomyActionResult(
+                    false,
+                    "Không đủ tiền đóng Tàu Vỏ Thép (" + formatVnd(STEEL_SHIP_COST_VND) + ").",
+                    0,
+                    0,
+                    root
+            );
+        }
+
+        Instant now = Instant.now();
+        root.put("shipTier", 2);
+        root.put("money", money - STEEL_SHIP_COST_VND);
+        root.put("savedAt", now.toString());
+        persistSaveAndLeaderboard(entity, root, now);
+
+        worldRoomRegistry.broadcastSystemChat(
+                "🚢 CHÚC MỪNG! Thuyền trưởng " + player.displayName + " (" + player.boatCode
+                        + ") vừa hạ thủy Tàu Vỏ Thép Quỳnh Lập (Đời 2)!"
+        );
+
+        String msg = "🚢 HẠ THỦY THÀNH CÔNG: Tàu Vỏ Thép Quỳnh Lập (Đời 2)! (+3.000 kg hầm cá, +15% tốc độ & -45% tròng trành)";
+        return new EconomyActionResult(true, msg, -STEEL_SHIP_COST_VND, 0, root);
     }
 
     /** Authoritative SAR-37 Rescue settlement (Refuel at Sea or Tow to Port). */
@@ -439,8 +506,9 @@ public class EconomyService {
 
         ObjectNode dbRoot = parseOrCreateRoot(entity);
 
-        // 1. Lock authoritative money & all 5 core + 1 aux upgrade levels from PostgreSQL (anti-cheat!)
+        // 1. Lock authoritative money, shipTier & all 5 core + 1 aux upgrade levels from PostgreSQL (anti-cheat!)
         long authMoney = Math.max(0L, dbRoot.path("money").asLong(SaveValidationService.INITIAL_MONEY_VND));
+        int authShipTier = resolveShipTier(dbRoot);
         ObjectNode dbUpgrades = ensureObject(dbRoot, "upgrades");
         int authEngine = clampCoreLevel(dbUpgrades.path("engine").asInt(1));
         int authHold = clampCoreLevel(dbUpgrades.path("hold").asInt(1));
@@ -458,12 +526,14 @@ public class EconomyService {
         lockedUpgrades.put("sonarFuel", authSonar);
         lockedUpgrades.put("lights", authLights);
         incomingRoot.put("money", authMoney);
+        incomingRoot.put("shipTier", authShipTier);
         incomingRoot.set("upgrades", lockedUpgrades);
 
         // 2. Clamp fuel, ice, hull & fish cargo (+ golden subset) strictly to authoritative upgrade tier caps
         double maxFuel = FUEL_CAPACITY_BY_LEVEL[authSonar - 1];
         double maxIce = ICE_CAPACITY_BY_LEVEL[authHold - 1];
-        int maxFishKg = FISH_CAPACITY_BY_LEVEL[authHold - 1];
+        int maxFishKg = FISH_CAPACITY_BY_LEVEL[authHold - 1]
+                + (authShipTier == 2 ? STEEL_SHIP_EXTRA_HOLD_KG : 0);
 
         incomingRoot.put("fuel", Math.round(clampDouble(incomingRoot.path("fuel").asDouble(0.0), 0.0, maxFuel) * 10.0) / 10.0);
         incomingRoot.put("ice", Math.round(clampDouble(incomingRoot.path("ice").asDouble(0.0), 0.0, maxIce) * 10.0) / 10.0);
@@ -733,6 +803,11 @@ public class EconomyService {
         if (freshnessPct >= 85.0) return 1.0;
         double t = clampDouble((freshnessPct - 25.0) / 60.0, 0.0, 1.0);
         return 0.45 + 0.55 * t;
+    }
+
+    private static int resolveShipTier(JsonNode root) {
+        if (root == null || !root.isObject()) return 1;
+        return root.path("shipTier").asInt(1) == 2 ? 2 : 1;
     }
 
     private static int resolveSonarLevel(JsonNode upgrades) {

@@ -43,6 +43,7 @@ public class SaveValidationService {
         root.put("fuel", 300.0);
         root.put("ice", 400.0);
         root.put("hullIntegrity", 100.0);
+        root.put("shipTier", 1);
 
         ObjectNode upgrades = root.putObject("upgrades");
         upgrades.put("engine", 1);
@@ -134,6 +135,18 @@ public class SaveValidationService {
         double hull = requireFiniteRange(root, "hullIntegrity", 0.0, 100.0);
         if (Double.isNaN(fuel) || Double.isNaN(ice) || Double.isNaN(hull)) {
             throw new IllegalArgumentException("Tài nguyên tàu không hợp lệ.");
+        }
+
+        // 2b. Optional shipTier (1 = Wooden boat, 2 = Steel offshore trawler; defaults to 1 for legacy saves)
+        JsonNode shipTierNode = root.get("shipTier");
+        if (shipTierNode != null) {
+            if (!shipTierNode.isIntegralNumber()) {
+                throw new IllegalArgumentException("Đời tàu (shipTier) không hợp lệ.");
+            }
+            int st = shipTierNode.asInt();
+            if (st < 1 || st > 2) {
+                throw new IllegalArgumentException("Đời tàu (shipTier) phải là 1 hoặc 2.");
+            }
         }
 
         // 3. Upgrade levels: backward-compatible validation (core engine/hold/sonar in [1..5], aux lights/net in [1..4])

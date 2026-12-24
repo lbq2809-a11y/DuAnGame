@@ -6,6 +6,7 @@ import type {
   FishSpeciesId,
   PlayerCareerStats,
   PriceTrend,
+  SteelShipStatus,
   UpgradeCardSnapshot,
   UpgradeCategoryId,
 } from '../types/environment';
@@ -15,6 +16,7 @@ interface PortOverlayProps {
   hold: FishHoldState;
   economy: EconomyTelemetry;
   upgrades: UpgradeCardSnapshot[];
+  steelShip: SteelShipStatus;
   stats: PlayerCareerStats;
   dailyOrders: DailyOrdersState;
   onUndock: () => void;
@@ -24,6 +26,7 @@ interface PortOverlayProps {
   onBuyIce: (amount: number | 'full') => void;
   onRepairHull: () => void;
   onPurchaseUpgrade: (id: UpgradeCategoryId) => void;
+  onPurchaseSteelShip: () => void;
   onClaimDailyOrder: (orderId: string) => void;
   onOpenAlmanac: () => void;
   onSaveNow: () => void;
@@ -106,6 +109,7 @@ export function PortOverlay({
   hold,
   economy,
   upgrades,
+  steelShip,
   stats,
   dailyOrders,
   onUndock,
@@ -115,6 +119,7 @@ export function PortOverlay({
   onBuyIce,
   onRepairHull,
   onPurchaseUpgrade,
+  onPurchaseSteelShip,
   onClaimDailyOrder,
   onOpenAlmanac,
   onSaveNow,
@@ -751,6 +756,88 @@ export function PortOverlay({
 
           {activeTab === 'upgrades' && (
             <div className="space-y-3">
+              {/* Featured Tier 2 Vessel Commissioning Card: Tàu Vỏ Thép Quỳnh Lập (Đời 2) */}
+              <div
+                className={`rounded-2xl border p-3.5 shadow-lg ${
+                  steelShip.isOwned
+                    ? 'border-amber-300/60 bg-gradient-to-br from-amber-950/45 via-sky-950/55 to-slate-900/90'
+                    : 'border-sky-400/50 bg-gradient-to-br from-sky-950/55 via-slate-900/90 to-slate-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-black text-white">
+                        🚢 Đóng Mới: Tàu Vỏ Thép Quỳnh Lập (Đời 2)
+                      </span>
+                      {steelShip.isOwned && (
+                        <span className="rounded-full border border-amber-300/75 bg-amber-400/20 px-2 py-0.5 text-[10px] font-black text-amber-200">
+                          ⭐ Vỏ Thép · Đang vận hành
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-snug text-slate-300">
+                      Tàu vỏ thép đánh bắt xa bờ 20,5m · Cabin 2 tầng xanh hải quân/trắng, giàn đèn pha cao &amp; tời thủy lực cỡ lớn.
+                    </p>
+                  </div>
+                  {!steelShip.isOwned && (
+                    <div className="shrink-0">
+                      <button
+                        type="button"
+                        disabled={!steelShip.isEligible || economy.moneyVnd < steelShip.costVnd}
+                        onClick={onPurchaseSteelShip}
+                        className={`rounded-xl border px-3 py-2 text-xs font-black tabular-nums transition ${
+                          steelShip.isEligible && economy.moneyVnd >= steelShip.costVnd
+                            ? 'cursor-pointer border-amber-300 bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 shadow-lg shadow-amber-500/25 hover:brightness-110'
+                            : 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                        }`}
+                      >
+                        Đóng tàu · {formatVnd(steelShip.costVnd)}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Clear Tier 2 Power & Physics Benefits */}
+                <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px] sm:grid-cols-4">
+                  <div className="rounded-lg border border-sky-400/25 bg-slate-950/65 px-2 py-1 text-center">
+                    <div className="text-slate-400">Hầm cá</div>
+                    <div className="font-mono font-bold text-teal-300">+3.000 kg</div>
+                  </div>
+                  <div className="rounded-lg border border-sky-400/25 bg-slate-950/65 px-2 py-1 text-center">
+                    <div className="text-slate-400">Tốc độ</div>
+                    <div className="font-mono font-bold text-emerald-300">+15%</div>
+                  </div>
+                  <div className="rounded-lg border border-sky-400/25 bg-slate-950/65 px-2 py-1 text-center">
+                    <div className="text-slate-400">Đầm sóng</div>
+                    <div className="font-mono font-bold text-sky-300">-45% lắc</div>
+                  </div>
+                  <div className="rounded-lg border border-amber-400/25 bg-slate-950/65 px-2 py-1 text-center">
+                    <div className="text-slate-400">Danh hiệu</div>
+                    <div className="font-bold text-amber-300">⭐ Vỏ Thép</div>
+                  </div>
+                </div>
+
+                {!steelShip.isOwned && (
+                  <div
+                    className={`mt-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold ${
+                      steelShip.isEligible
+                        ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                        : 'border-amber-400/30 bg-amber-500/10 text-amber-200'
+                    }`}
+                  >
+                    <span>
+                      {steelShip.isEligible
+                        ? '✅ Đủ điều kiện đóng mới Tàu Vỏ Thép!'
+                        : `🔒 Điều kiện: Nâng ít nhất ${steelShip.requiredCoreCount}/5 chỉ số lên từ Cấp ${steelShip.requiredMinLevel}+`}
+                    </span>
+                    <span className="shrink-0 font-mono tabular-nums">
+                      {steelShip.qualifiedCoreCount}/{steelShip.requiredCoreCount}
+                    </span>
+                  </div>
+                )}
+              </div>
+
               {/* Compact Shipyard Fleet Economy Strip */}
               <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-950/20 px-2.5 py-2 text-center text-[10px]">
                 <div>

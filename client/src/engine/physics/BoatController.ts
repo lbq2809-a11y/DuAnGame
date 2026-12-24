@@ -69,9 +69,11 @@ export class BoatController {
   private controlsLocked = false;
   private fuelDisabled = false;
   private speedLimitMultiplier = 1.0;
-  private engineSpeedScale = 1.0; // Upgraded max speed / 6.0 (1.0 -> 1.5)
+  private engineSpeedScale = 1.0; // Upgraded max speed / 6.0 (1.0 -> ~1.61 on Tier 2 Lv5)
   private engineAccelMult = 1.0;
   private engineRudderMult = 1.0;
+  /** Tier 2 Steel Ship wider turning circle multiplier (1.0 for Tier 1, ~1/1.12 for Tier 2) */
+  private hullYawRateScale = 1.0;
   private touchRudderDir: -1 | 0 | 1 = 0;
 
   private readonly keys = {
@@ -157,11 +159,17 @@ export class BoatController {
     }
   }
 
-  /** Applies Engine Diesel upgrade stats (max speed 6..9 m/s, spool accel & rudder responsiveness). */
-  public applyEngineUpgrade(maxSpeedMs: number, accelMult: number, rudderMult: number): void {
-    this.engineSpeedScale = THREE.MathUtils.clamp(maxSpeedMs / 6.0, 0.8, 2.0);
+  /** Applies Engine upgrade + Tier 2 Steel Ship (+15% speed, ~12% wider turning radius). */
+  public applyEngineUpgrade(
+    maxSpeedMs: number,
+    accelMult: number,
+    rudderMult: number,
+    hullYawRateScale = 1.0,
+  ): void {
+    this.engineSpeedScale = THREE.MathUtils.clamp(maxSpeedMs / 6.0, 0.8, 2.2);
     this.engineAccelMult = THREE.MathUtils.clamp(accelMult, 0.8, 2.5);
     this.engineRudderMult = THREE.MathUtils.clamp(rudderMult, 0.8, 2.0);
+    this.hullYawRateScale = THREE.MathUtils.clamp(hullYawRateScale, 0.7, 1.2);
   }
 
   /** Scales top propulsion speed (e.g., 0.75x when hull integrity drops below 35%). */
@@ -453,9 +461,14 @@ export class BoatController {
 
     // Reverse rudder sign when backing down astern without forward prop wash
     const asternReversal = st.forwardSpeed < -0.25 && st.enginePower <= 0.02 ? -1 : 1;
-    // Right rudder (+1) rotates clockwise (-yaw in right-handed Y-up)
+    // Right rudder (+1) rotates clockwise (-yaw in right-handed Y-up); Tier 2 Steel Ship turns ~12% wider
     const targetYawRate =
-      -st.rudder * MAX_YAW_RATE * this.engineRudderMult * flowAuthority * asternReversal;
+      -st.rudder *
+      MAX_YAW_RATE *
+      this.engineRudderMult *
+      this.hullYawRateScale *
+      flowAuthority *
+      asternReversal;
 
     const yawLerp = 1 - Math.exp(-YAW_RESPONSE_RATE * clampedDt);
     st.yawVel += (targetYawRate - st.yawVel) * yawLerp;

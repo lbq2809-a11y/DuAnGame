@@ -493,7 +493,7 @@ export async function economyRefill(
 
 export async function economyUpgrade(
   token: string,
-  upgradeKey: UpgradeCategoryId,
+  upgradeKey: UpgradeCategoryId | 'shipTier2',
 ): Promise<ApiResult<EconomyActionResponse>> {
   return postEconomyAction('/api/economy/upgrade', token, { upgradeKey });
 }

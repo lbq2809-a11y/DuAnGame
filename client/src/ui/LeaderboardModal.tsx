@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchLeaderboard } from '../network/ApiClient';
-import type { LeaderboardEntry, LeaderboardResponse } from '../types/environment';
+import type { LeaderboardEntry, LeaderboardResponse, ShipTier } from '../types/environment';
 
 interface LocalPlayerLeaderboardInfo {
   displayName: string;
   boatCode: string;
   money: number;
   totalFishCaughtKg: number;
+  shipTier: ShipTier;
   isOnline: boolean;
 }
 
@@ -95,6 +96,7 @@ export function LeaderboardModal({
         existingMe?.totalFishCaughtKg ?? 0,
         Math.round(localPlayer.totalFishCaughtKg),
       ),
+      shipTier: existingMe?.shipTier === 2 || localPlayer.shipTier === 2 ? 2 : 1,
       isNpc: false,
       isOnline: localPlayer.isOnline,
     });
@@ -266,6 +268,14 @@ export function LeaderboardModal({
                           <span className="truncate font-bold text-white">
                             {entry.displayName}
                           </span>
+                          {entry.shipTier === 2 && (
+                            <span
+                              title="Tàu Vỏ Thép Quỳnh Lập (Đời 2)"
+                              className="shrink-0 rounded border border-amber-300/60 bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-black text-amber-200"
+                            >
+                              ⭐ Vỏ Thép
+                            </span>
+                          )}
                           <span
                             className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
                               entry.isNpc

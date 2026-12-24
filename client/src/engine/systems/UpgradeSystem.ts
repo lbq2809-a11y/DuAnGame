@@ -1,5 +1,7 @@
 import type {
   CoreUpgradeCategoryId,
+  ShipTier,
+  SteelShipStatus,
   UpgradeCardSnapshot,
   UpgradeCategoryId,
   UpgradeLevel,
@@ -34,6 +36,15 @@ export const CORE_UPGRADE_COSTS: readonly number[] = [
   6_000_000,
   10_000_000,
 ];
+
+/** Tier 2 Steel Offshore Trawler ("Tàu Vỏ Thép Quỳnh Lập") constants */
+export const STEEL_SHIP_COST_VND = 35_000_000;
+export const STEEL_SHIP_REQUIRED_CORE_COUNT = 3;
+export const STEEL_SHIP_REQUIRED_MIN_LEVEL = 3;
+export const STEEL_SHIP_EXTRA_HOLD_KG = 3_000;
+export const STEEL_SHIP_SPEED_MULT = 1.15;
+export const STEEL_SHIP_ROLL_REDUCTION = 0.45;
+export const STEEL_SHIP_YAW_RATE_SCALE = 1 / 1.12; // ~12% wider turning radius for heavy steel ship feel
 
 export const DEFAULT_UPGRADE_LEVELS: UpgradeLevels = {
   engine: 1,
@@ -174,6 +185,10 @@ const LIGHTS_TIERS: readonly LightsTier[] = [
 ];
 
 export interface ResolvedUpgradeStats {
+  shipTier: ShipTier;
+  steelRollReduction: number;
+  hullYawRateScale: number;
+
   engineLevel: UpgradeLevel;
   maxSpeedMs: number;
   accelMult: number;
@@ -244,6 +259,39 @@ function formatKnots(ms: number): string {
  */
 export class UpgradeSystem {
   private levels: UpgradeLevels = { ...DEFAULT_UPGRADE_LEVELS };
+  private shipTier: ShipTier = 1;
+
+  public getShipTier(): ShipTier {
+    return this.shipTier;
+  }
+
+  public setShipTier(tier: number | undefined): void {
+    this.shipTier = tier === 2 ? 2 : 1;
+  }
+
+  public getSteelShipStatus(): SteelShipStatus {
+    let qualifiedCoreCount = 0;
+    for (const id of CORE_UPGRADE_ORDER) {
+      if (this.levels[id] >= STEEL_SHIP_REQUIRED_MIN_LEVEL) {
+        qualifiedCoreCount += 1;
+      }
+    }
+    return {
+      shipTier: this.shipTier,
+      costVnd: STEEL_SHIP_COST_VND,
+      qualifiedCoreCount,
+      requiredCoreCount: STEEL_SHIP_REQUIRED_CORE_COUNT,
+      requiredMinLevel: STEEL_SHIP_REQUIRED_MIN_LEVEL,
+      isEligible: qualifiedCoreCount >= STEEL_SHIP_REQUIRED_CORE_COUNT,
+      isOwned: this.shipTier === 2,
+    };
+  }
+
+  public upgradeToSteelShip(): boolean {
+    if (this.shipTier === 2) return false;
+    this.shipTier = 2;
+    return true;
+  }
 
   public getLevels(): UpgradeLevels {
     return { ...this.levels };
@@ -264,6 +312,7 @@ export class UpgradeSystem {
 
   public reset(): void {
     this.levels = { ...DEFAULT_UPGRADE_LEVELS };
+    this.shipTier = 1;
   }
 
   public getMaxLevel(id: UpgradeCategoryId): 4 | 5 {
@@ -350,16 +399,21 @@ export class UpgradeSystem {
     // 4% port dock & engine maintenance fee once total 5 core levels > 5 (free 0% for Lv1 starters)
     const portMaintenanceFeeRate = totalCoreUpgradeLevel > 5 ? 0.04 : 0;
 
+    const isSteel = this.shipTier === 2;
     return {
+      shipTier: this.shipTier,
+      steelRollReduction: isSteel ? STEEL_SHIP_ROLL_REDUCTION : 0,
+      hullYawRateScale: isSteel ? STEEL_SHIP_YAW_RATE_SCALE : 1.0,
+
       engineLevel: this.levels.engine,
-      maxSpeedMs: e.maxSpeedMs,
+      maxSpeedMs: e.maxSpeedMs * (isSteel ? STEEL_SHIP_SPEED_MULT : 1.0),
       accelMult: e.accelMult,
       rudderMult: e.rudderMult,
       fuelBurnMult: e.fuelBurnMult,
-      wakeBoost: e.wakeBoost,
+      wakeBoost: e.wakeBoost * (isSteel ? 1.18 : 1.0),
 
       holdLevel: this.levels.hold,
-      fishCapacityKg: h.fishCapacityKg,
+      fishCapacityKg: h.fishCapacityKg + (isSteel ? STEEL_SHIP_EXTRA_HOLD_KG : 0),
       iceCapacityKg: h.iceCapacityKg,
       freshnessDecayMult: h.freshnessDecayMult,
       iceMeltMult: h.iceMeltMult,
@@ -416,6 +470,7 @@ export class UpgradeSystem {
       case 'engine': {
         const c = ENGINE_TIERS[curIdx];
         const n = ENGINE_TIERS[nextIdx];
+        const speedBonus = this.shipTier === 2 ? STEEL_SHIP_SPEED_MULT : 1.0;
         const curSavePct = Math.round((1 - c.fuelBurnMult) * 100);
         const nextSavePct = Math.round((1 - n.fuelBurnMult) * 100);
         return {
@@ -428,10 +483,10 @@ export class UpgradeSystem {
           maxLevel: 5,
           isMaxed,
           nextCostVnd: isMaxed ? null : n.costVnd,
-          currentStatsText: `Tốc độ ${formatKnots(c.maxSpeedMs)} · Tiết kiệm dầu ${curSavePct}%`,
+          currentStatsText: `Tốc độ ${formatKnots(c.maxSpeedMs * speedBonus)} · Tiết kiệm dầu ${curSavePct}%`,
           nextStatsText: isMaxed
             ? null
-            : `Tốc độ ${formatKnots(n.maxSpeedMs)} · Tiết kiệm dầu ${nextSavePct}%`,
+            : `Tốc độ ${formatKnots(n.maxSpeedMs * speedBonus)} · Tiết kiệm dầu ${nextSavePct}%`,
           milestoneHints: [
             {
               level: 3,
@@ -449,6 +504,7 @@ export class UpgradeSystem {
       case 'hold': {
         const c = HOLD_TIERS[curIdx];
         const n = HOLD_TIERS[nextIdx];
+        const extraKg = this.shipTier === 2 ? STEEL_SHIP_EXTRA_HOLD_KG : 0;
         const curSlowPct = Math.round((1 - c.freshnessDecayMult) * 100);
         const nextSlowPct = Math.round((1 - n.freshnessDecayMult) * 100);
         return {
@@ -461,10 +517,10 @@ export class UpgradeSystem {
           maxLevel: 5,
           isMaxed,
           nextCostVnd: isMaxed ? null : n.costVnd,
-          currentStatsText: `Hầm ${c.fishCapacityKg.toLocaleString('vi-VN')} kg · Giảm tụt tươi -${curSlowPct}%`,
+          currentStatsText: `Hầm ${(c.fishCapacityKg + extraKg).toLocaleString('vi-VN')} kg · Giảm tụt tươi -${curSlowPct}%`,
           nextStatsText: isMaxed
             ? null
-            : `Hầm ${n.fishCapacityKg.toLocaleString('vi-VN')} kg · Giảm tụt tươi -${nextSlowPct}%`,
+            : `Hầm ${(n.fishCapacityKg + extraKg).toLocaleString('vi-VN')} kg · Giảm tụt tươi -${nextSlowPct}%`,
           milestoneHints: [
             {
               level: 3,

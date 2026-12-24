@@ -1,5 +1,7 @@
 package com.ngudan.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ngudan.entity.PlayerEntity;
 import com.ngudan.entity.PlayerSaveEntity;
 import io.quarkus.redis.datasource.RedisDataSource;
@@ -35,6 +37,9 @@ public class LeaderboardService {
     private final SortedSetCommands<String, String> zset;
 
     @Inject
+    ObjectMapper objectMapper;
+
+    @Inject
     public LeaderboardService(RedisDataSource redisDataSource) {
         this.zset = redisDataSource.sortedSet(String.class);
     }
@@ -45,7 +50,8 @@ public class LeaderboardService {
             String displayName,
             String boatCode,
             long money,
-            double totalFishCaughtKg
+            double totalFishCaughtKg,
+            int shipTier
     ) {}
 
     public record LeaderboardResponse(
@@ -161,7 +167,8 @@ public class LeaderboardService {
                         p.displayName,
                         p.boatCode,
                         money,
-                        Math.round(catchKg * 10.0) / 10.0
+                        Math.round(catchKg * 10.0) / 10.0,
+                        extractShipTier(s)
                 );
                 topEntries.add(entry);
                 if (callerPlayerId != null && callerPlayerId.equals(pid)) {
@@ -186,7 +193,8 @@ public class LeaderboardService {
                         s.player.displayName,
                         s.player.boatCode,
                         s.money,
-                        Math.round(s.totalFishCaughtKg * 10.0) / 10.0
+                        Math.round(s.totalFishCaughtKg * 10.0) / 10.0,
+                        extractShipTier(s)
                 );
                 topEntries.add(entry);
                 if (callerPlayerId != null && callerPlayerId.equals(s.player.id)) {
@@ -220,8 +228,19 @@ public class LeaderboardService {
                 p.displayName,
                 p.boatCode,
                 money,
-                Math.round(catchKg * 10.0) / 10.0
+                Math.round(catchKg * 10.0) / 10.0,
+                extractShipTier(s)
         );
+    }
+
+    private int extractShipTier(PlayerSaveEntity save) {
+        if (save == null || save.saveJson == null || save.saveJson.isBlank()) return 1;
+        try {
+            JsonNode root = objectMapper.readTree(save.saveJson);
+            return root != null && root.path("shipTier").asInt(1) == 2 ? 2 : 1;
+        } catch (Exception ignored) {
+            return 1;
+        }
     }
 
     private long safeZCard(String key) {

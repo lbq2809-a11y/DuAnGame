@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { ShipTier } from '../../types/environment';
 import type { SkyLightingState } from '../environment/SkySystem';
+import {
+  buildSteelTrawlerVisualGroup,
+  type SteelTrawlerVisualHandle,
+} from './SteelTrawlerModel';
 
 /**
  * Standard Vietnamese offshore purse-seine wooden fishing boat dimensions (1 unit = 1m).
@@ -53,6 +58,9 @@ export interface BoatVisualRig {
   update: (dt: number, time: number, lighting?: SkyLightingState) => void;
   /** Repaints the Vietnamese vessel registration code (e.g. NA-90268-TS) on both hull sides. */
   setRegistrationNumber: (registrationNumber: string) => void;
+  /** Seamlessly swaps 3D hull & mounts between Tier 1 Wooden Boat and Tier 2 Steel Offshore Trawler. */
+  setShipTier: (tier: ShipTier) => void;
+  getShipTier: () => ShipTier;
   dispose: () => void;
 }
 
@@ -2366,8 +2374,82 @@ export function createBoatVisualRig(options: BoatVisualRigOptions = {}): BoatVis
     mounts.radarSpinner = radarGroup;
   }
 
+  // Snapshot Tier 1 visual mounts so setShipTier(1 | 2) swaps cleanly without replacing `root` or `mounts`
+  let activeShipTier: ShipTier = 1;
+  let currentRegistration = options.registrationNumber ?? 'NA-90268-TS';
+  let tier2Handle: SteelTrawlerVisualHandle | null = null;
+
+  const tier1VisualRoot = options.externalModel ?? root.getObjectByName('boat_visual_mesh') ?? null;
+  const tier1LightMeshes = [...mounts.lightEmissiveMeshes];
+  const tier1CabinGlass = mounts.cabinGlassMesh;
+  const tier1CoiledNetMeshes = [...mounts.coiledNetMeshes];
+  const tier1RadarSpinner = mounts.radarSpinner;
+  const tier1PropPos = mounts.propeller.position.clone();
+  const tier1RudderPos = mounts.rudder.position.clone();
+  const tier1NetSternPos = mounts.netStern.position.clone();
+  const tier1CabinInteriorPos = mounts.cabinInterior.position.clone();
+
+  const setShipTier = (tier: ShipTier): void => {
+    if (tier === activeShipTier) return;
+    const prevRadarVisible = mounts.radarSpinner?.visible ?? false;
+    activeShipTier = tier;
+
+    if (tier === 2) {
+      if (!tier2Handle) {
+        tier2Handle = buildSteelTrawlerVisualGroup({
+          registrationNumber: currentRegistration,
+        });
+        root.add(tier2Handle.group);
+      }
+      if (tier1VisualRoot) tier1VisualRoot.visible = false;
+      tier2Handle.group.visible = true;
+
+      mounts.lightEmissiveMeshes.splice(
+        0,
+        mounts.lightEmissiveMeshes.length,
+        ...tier2Handle.lightEmissiveMeshes,
+      );
+      mounts.cabinGlassMesh = tier2Handle.cabinGlassMesh;
+      mounts.coiledNetMeshes.splice(
+        0,
+        mounts.coiledNetMeshes.length,
+        ...tier2Handle.coiledNetMeshes,
+      );
+      mounts.radarSpinner = tier2Handle.radarSpinner;
+      if (mounts.radarSpinner) {
+        mounts.radarSpinner.visible = prevRadarVisible;
+      }
+
+      mounts.propeller.position.set(0, -1.18, 9.2);
+      mounts.rudder.position.set(0, -1.24, 9.75);
+      mounts.netStern.position.set(0, 1.95, 10.1);
+      mounts.cabinInterior.position.set(0, 3.85, 1.55);
+    } else {
+      if (tier2Handle) tier2Handle.group.visible = false;
+      if (tier1VisualRoot) tier1VisualRoot.visible = true;
+
+      mounts.lightEmissiveMeshes.splice(0, mounts.lightEmissiveMeshes.length, ...tier1LightMeshes);
+      mounts.cabinGlassMesh = tier1CabinGlass;
+      mounts.coiledNetMeshes.splice(0, mounts.coiledNetMeshes.length, ...tier1CoiledNetMeshes);
+      mounts.radarSpinner = tier1RadarSpinner;
+      if (mounts.radarSpinner) {
+        mounts.radarSpinner.visible = prevRadarVisible;
+      }
+
+      mounts.propeller.position.copy(tier1PropPos);
+      mounts.rudder.position.copy(tier1RudderPos);
+      mounts.netStern.position.copy(tier1NetSternPos);
+      mounts.cabinInterior.position.copy(tier1CabinInteriorPos);
+    }
+  };
+
   // Flag wind ripple + radar rotation + waterline contact foam animation & lighting sync
   const update = (dt: number, time: number, lighting?: SkyLightingState): void => {
+    if (activeShipTier === 2 && tier2Handle) {
+      tier2Handle.update(dt, time, lighting);
+      return;
+    }
+
     if (mounts.radarSpinner && mounts.radarSpinner.visible) {
       mounts.radarSpinner.rotation.y += dt * 2.8;
     }
@@ -2404,16 +2486,31 @@ export function createBoatVisualRig(options: BoatVisualRigOptions = {}): BoatVis
   };
 
   const setRegistrationNumber = (registrationNumber: string): void => {
+    currentRegistration = registrationNumber;
     repaintHullRegistration?.(registrationNumber);
+    tier2Handle?.setRegistrationNumber(registrationNumber);
   };
 
   const dispose = (): void => {
+    if (tier2Handle) {
+      root.remove(tier2Handle.group);
+      tier2Handle.dispose();
+      tier2Handle = null;
+    }
     for (const g of ownedGeometries) g.dispose();
     for (const m of ownedMaterials) m.dispose();
     for (const t of ownedTextures) t.dispose();
   };
 
-  return { root, mounts, update, setRegistrationNumber, dispose };
+  return {
+    root,
+    mounts,
+    update,
+    setRegistrationNumber,
+    setShipTier,
+    getShipTier: () => activeShipTier,
+    dispose,
+  };
 }
 
 function buildColoredNavLightsGeometry(

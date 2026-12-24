@@ -4,6 +4,7 @@ import type {
   FishAlmanacData,
   FishSpeciesId,
   PlayerCareerStats,
+  ShipTier,
   SpeciesMarketQuote,
   UpgradeLevel,
   UpgradeLevels,
@@ -30,6 +31,8 @@ export interface PlayerSaveData {
   fuel: number;
   ice: number;
   hullIntegrity: number;
+  /** 1 = Wooden Boat (default for legacy accounts), 2 = Tier 2 Steel Offshore Trawler */
+  shipTier?: ShipTier;
   upgrades: UpgradeLevels;
   cargo: {
     bySpeciesKg: Record<FishSpeciesId, number>;
@@ -284,6 +287,8 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
       }
     }
 
+    const shipTier: ShipTier = obj.shipTier === 2 ? 2 : 1;
+
     return {
       schemaVersion: 1,
       savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
@@ -291,6 +296,7 @@ export function sanitizePlayerSaveData(parsed: unknown): PlayerSaveData | null {
       fuel: Math.max(0, obj.fuel),
       ice: Math.max(0, obj.ice),
       hullIntegrity: Math.min(100, Math.max(10, obj.hullIntegrity)),
+      shipTier,
       upgrades,
       cargo: { bySpeciesKg, goldenBySpeciesKg, freshnessPct },
       market: marketValid ? market : (undefined as unknown as Record<FishSpeciesId, SpeciesMarketQuote>),

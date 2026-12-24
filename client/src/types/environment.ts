@@ -349,9 +349,20 @@ export interface RescueTelemetry {
   towFeeVnd: number;
 }
 
+export type ShipTier = 1 | 2;
 export type CoreUpgradeCategoryId = 'engine' | 'hold' | 'sonar' | 'hull' | 'net';
 export type UpgradeCategoryId = 'engine' | 'hold' | 'sonar' | 'hull' | 'net' | 'lights' | 'sonarFuel';
 export type UpgradeLevel = 1 | 2 | 3 | 4 | 5;
+
+export interface SteelShipStatus {
+  shipTier: ShipTier;
+  costVnd: number;
+  qualifiedCoreCount: number;
+  requiredCoreCount: number;
+  requiredMinLevel: number;
+  isEligible: boolean;
+  isOwned: boolean;
+}
 
 export interface UpgradeLevels {
   engine: UpgradeLevel;
@@ -506,6 +517,8 @@ export interface LeaderboardEntry {
   boatCode: string;
   money: number;
   totalFishCaughtKg: number;
+  /** 1 = Wooden boat, 2 = Tier 2 Offshore Steel Trawler ("⭐ Vỏ Thép") */
+  shipTier?: ShipTier;
   /** True for local Nghệ An NPC captains merged client-side */
   isNpc?: boolean;
   /** True when a real player is currently online in the sea room */
@@ -596,6 +609,9 @@ export interface EngineMetrics {
   rescue: RescueTelemetry;
   weather: WeatherTelemetry;
   upgrades: UpgradeCardSnapshot[];
+  /** Current vessel generation (1 = Wooden Boat, 2 = Steel Offshore Trawler) */
+  shipTier: ShipTier;
+  steelShip: SteelShipStatus;
   stats: PlayerCareerStats;
   saveStatus: SaveStatusTelemetry;
   /** Nearest online vessel within 40m eligible for Alongside Trade ([K]) */

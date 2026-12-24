@@ -164,6 +164,27 @@ export class FishingLightSystem {
     this.coolColorBlend = THREE.MathUtils.clamp(coolColorBlend, 0, 1);
   }
 
+  /** Re-aligns existing halo sprites & deck lights whenever BoatVisualRig switches between Tier 1 & Tier 2 hulls (0 new PointLights). */
+  public syncToBoatMounts(): void {
+    const bulbs = this.boat.mounts.lightEmissiveMeshes;
+    if (bulbs.length > 0) {
+      this.localLampCenter.set(0, 0, 0);
+      for (const b of bulbs) {
+        this.localLampCenter.add(b.position);
+      }
+      this.localLampCenter.divideScalar(bulbs.length);
+    }
+
+    const beamX = this.boat.getShipTier() === 2 ? 3.55 : 2.9;
+    this.portDeckLight.position.set(-beamX, this.localLampCenter.y - 0.15, this.localLampCenter.z);
+    this.starboardDeckLight.position.set(beamX, this.localLampCenter.y - 0.15, this.localLampCenter.z);
+    this.cabinInteriorLight.position.copy(this.boat.mounts.cabinInterior.position);
+
+    for (let i = 0; i < this.haloSprites.length && i < bulbs.length; i++) {
+      this.haloSprites[i].position.copy(bulbs[i].position);
+    }
+  }
+
   public setEnabled(enabled: boolean): void {
     if (this.isOn === enabled) return;
     this.isOn = enabled;

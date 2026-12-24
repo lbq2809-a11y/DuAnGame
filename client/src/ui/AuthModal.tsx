@@ -6,6 +6,7 @@ import {
   type AuthPayload,
   type ServerWakeStatus,
 } from '../network/ApiClient';
+import { PwaInstallControl } from './PwaInstallControl';
 
 interface AuthModalProps {
   serverWakeStatus: ServerWakeStatus;
@@ -317,6 +318,9 @@ export function AuthModal({
               ⚓ Chơi Offline
             </button>
           </div>
+
+          {/* Standalone Mobile PWA Install Button (auto-hides once installed) */}
+          <PwaInstallControl variant="compact" />
         </div>
       </div>
     </div>

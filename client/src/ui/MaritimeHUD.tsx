@@ -17,6 +17,7 @@ import type {
   RescueTelemetry,
   SaveStatusTelemetry,
   SonarSnapshot,
+  SteelShipStatus,
   TradeInviteEvent,
   UpgradeCardSnapshot,
   UpgradeCategoryId,
@@ -39,6 +40,7 @@ interface MaritimeHUDProps {
   rescue: RescueTelemetry;
   weather: WeatherTelemetry;
   upgrades: UpgradeCardSnapshot[];
+  steelShip: SteelShipStatus;
   stats: PlayerCareerStats;
   dailyOrders: DailyOrdersState;
   npcBoatCount: number;
@@ -73,6 +75,7 @@ interface MaritimeHUDProps {
   onBuyIce: (amount: number | 'full') => void;
   onRepairHull: () => void;
   onPurchaseUpgrade: (id: UpgradeCategoryId) => void;
+  onPurchaseSteelShip: () => void;
   onClaimDailyOrder: (orderId: string) => void;
   onOpenAlmanac: () => void;
   onSaveNow: () => void;
@@ -195,6 +198,7 @@ export function MaritimeHUD({
   rescue,
   weather,
   upgrades,
+  steelShip,
   stats,
   dailyOrders,
   npcBoatCount,
@@ -229,6 +233,7 @@ export function MaritimeHUD({
   onBuyIce,
   onRepairHull,
   onPurchaseUpgrade,
+  onPurchaseSteelShip,
   onClaimDailyOrder,
   onOpenAlmanac,
   onSaveNow,
@@ -1678,6 +1683,7 @@ export function MaritimeHUD({
           hold={purseSeine.hold}
           economy={economy}
           upgrades={upgrades}
+          steelShip={steelShip}
           stats={stats}
           dailyOrders={dailyOrders}
           onUndock={onToggleDock}
@@ -1687,6 +1693,7 @@ export function MaritimeHUD({
           onBuyIce={onBuyIce}
           onRepairHull={onRepairHull}
           onPurchaseUpgrade={onPurchaseUpgrade}
+          onPurchaseSteelShip={onPurchaseSteelShip}
           onClaimDailyOrder={onClaimDailyOrder}
           onOpenAlmanac={onOpenAlmanac}
           onSaveNow={onSaveNow}

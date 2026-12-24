@@ -119,6 +119,8 @@ export class BuoyancySystem {
   private showDebugProbes = false;
   /** Anti-roll & anti-pitch storm stabilization factor [0..0.52] from Reinforced Hull upgrade */
   private stormStabilizer = 0;
+  /** Tier 2 Steel Offshore Trawler heavy-hull roll reduction (0 for Tier 1, 0.45 for Tier 2) */
+  private steelHullRollReduction = 0;
 
   constructor(boat: BoatVisualRig) {
     this.boat = boat;
@@ -174,6 +176,11 @@ export class BuoyancySystem {
   /** Sets Reinforced Hull storm stabilization [0..0.52] to reduce deck roll/pitch in rough seas. */
   public setStormStabilizer(factor: number): void {
     this.stormStabilizer = THREE.MathUtils.clamp(factor, 0, 0.6);
+  }
+
+  /** Applies Tier 2 Steel Offshore Trawler heavy-hull stability (-45% lateral roll/wallowing). */
+  public setSteelHullRollReduction(reduction: number): void {
+    this.steelHullRollReduction = THREE.MathUtils.clamp(reduction, 0, 0.6);
   }
 
   /** Applies an instantaneous rotational shudder impulse (rad/s) when hull strikes buoys or docks. */
@@ -293,25 +300,28 @@ export class BuoyancySystem {
       }
     }
 
-    // Reinforced Hull Lv3+ engages active bilge-keel stabilization in choppy/stormy seas
+    // Reinforced Hull Lv3+ storm stabilization + Tier 2 Steel Ship heavy-hull -45% roll reduction
     const roughSeaBlend = THREE.MathUtils.smoothstep(waveIntensity, 1.0, 1.65);
     const stabActive = this.stormStabilizer * (0.28 + 0.72 * roughSeaBlend);
-    const waveTorqueScale = 1.0 - stabActive * 0.65;
-    const rightingBoost = 1.0 + stabActive * 0.85;
-    const dampingBoost = 1.0 + stabActive * 0.9;
+    const pitchWaveScale = 1.0 - stabActive * 0.55 - this.steelHullRollReduction * 0.25;
+    const rollWaveScale = (1.0 - stabActive * 0.6) * (1.0 - this.steelHullRollReduction);
+    const pitchRightingBoost = 1.0 + stabActive * 0.8 + this.steelHullRollReduction * 0.4;
+    const rollRightingBoost = 1.0 + stabActive * 0.85 + this.steelHullRollReduction * 0.95;
+    const pitchDampingBoost = 1.0 + stabActive * 0.85 + this.steelHullRollReduction * 0.45;
+    const rollDampingBoost = 1.0 + stabActive * 0.9 + this.steelHullRollReduction * 1.1;
 
-    const pitchRighting = -METACENTRIC_PITCH_K * rightingBoost * Math.sin(st.pitch);
-    const rollRighting = -METACENTRIC_ROLL_K * rightingBoost * Math.sin(st.roll);
+    const pitchRighting = -METACENTRIC_PITCH_K * pitchRightingBoost * Math.sin(st.pitch);
+    const rollRighting = -METACENTRIC_ROLL_K * rollRightingBoost * Math.sin(st.roll);
 
-    const pitchDrag = -ANGULAR_DAMPING_PITCH * dampingBoost * st.pitchVel;
-    const rollDrag = -ANGULAR_DAMPING_ROLL * dampingBoost * st.rollVel;
+    const pitchDrag = -ANGULAR_DAMPING_PITCH * pitchDampingBoost * st.pitchVel;
+    const rollDrag = -ANGULAR_DAMPING_ROLL * rollDampingBoost * st.rollVel;
 
     const extPitch = pose.extraPitchTorque ?? 0;
-    const extRoll = pose.extraRollTorque ?? 0;
+    const extRoll = (pose.extraRollTorque ?? 0) * (1.0 - this.steelHullRollReduction * 0.45);
 
     const ay = (totalFy - VESSEL_WEIGHT_N) / VESSEL_MASS_KG;
-    const pitchAcc = (tauX * waveTorqueScale + pitchRighting + pitchDrag + extPitch) / INERTIA_PITCH;
-    const rollAcc = (tauZ * waveTorqueScale + rollRighting + rollDrag + extRoll) / INERTIA_ROLL;
+    const pitchAcc = (tauX * pitchWaveScale + pitchRighting + pitchDrag + extPitch) / INERTIA_PITCH;
+    const rollAcc = (tauZ * rollWaveScale + rollRighting + rollDrag + extRoll) / INERTIA_ROLL;
 
     // Semi-implicit Euler integration
     st.vy += ay * h;

@@ -173,12 +173,14 @@ public class TradeService {
         lim.ice = Math.max(0.0, root.path("ice").asDouble(0.0));
 
         JsonNode upg = root.path("upgrades");
+        int shipTier = root.path("shipTier").asInt(1) == 2 ? 2 : 1;
         int holdLv = clampLevel(upg.path("hold").asInt(1));
         int sonarLv = upg.has("sonar") && upg.get("sonar").isNumber()
                 ? clampLevel(upg.get("sonar").asInt(1))
                 : clampLevel(upg.path("sonarFuel").asInt(1));
 
-        lim.maxCargoKg = FISH_CAPACITY_BY_LEVEL[holdLv - 1];
+        lim.maxCargoKg = FISH_CAPACITY_BY_LEVEL[holdLv - 1]
+                + (shipTier == 2 ? EconomyService.STEEL_SHIP_EXTRA_HOLD_KG : 0);
         lim.maxIce = ICE_CAPACITY_BY_LEVEL[holdLv - 1];
         lim.maxFuel = FUEL_CAPACITY_BY_LEVEL[sonarLv - 1];
 

@@ -6,6 +6,7 @@ import type {
   SaveStatusTelemetry,
   TouchControlMode,
 } from '../types/environment';
+import { PwaInstallControl } from './PwaInstallControl';
 
 export type CloudSyncState = 'offline' | 'syncing' | 'synced' | 'error';
 
@@ -159,6 +160,9 @@ export function SettingsModal({
               </div>
             )}
           </div>
+
+          {/* 0b. Mobile/Desktop PWA Install Control (auto-hides in standalone mode) */}
+          <PwaInstallControl variant="full" />
 
           {/* 1. Graphics Quality */}
           <div className="space-y-2">
